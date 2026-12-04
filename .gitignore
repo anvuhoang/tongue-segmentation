@@ -39,3 +39,7 @@ checkpoints/
 # Experiment outputs
 outputs/predictions/
 outputs/logs/
+
+# Research: sample images contain faces; empty error logs
+research/outputs/montage_*.png
+research/outputs/*.err
