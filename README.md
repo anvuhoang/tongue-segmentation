@@ -1,7 +1,3 @@
-# Tongue Segmentation: U-Net vs. DeepLabV3
-
-A research-oriented tongue image segmentation project that implements and compares two deep learning models, **U-Net** and **DeepLabV3**, and provides an interactive Streamlit demo for visualizing segmentation predictions.
-
 ## Overview
 
 Tongue image segmentation aims to identify the tongue region in an image and separate it from the surrounding background. Accurate segmentation can serve as a preprocessing step for downstream tongue image analysis.
