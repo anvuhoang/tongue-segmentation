@@ -1,0 +1,195 @@
+"""Phase 2 Prompt-Free SDG training, evaluation, and ablation runner.
+
+Unlike Phase 1's oracle SAM2 check, this script NEVER uses GT bounding boxes at
+validation or test time. AutoPromptHead predicts the box/coarse prior directly.
+
+Examples:
+    # Full SDGSAM2 (BioHit -> all targets, 3 seeds)
+    python scripts/run_phase2_sdg.py --source biohit --targets biohit sm expert --seeds 0 1 2 --data-root /content/data
+
+    # Ablation: disable boundary refinement
+    python scripts/run_phase2_sdg.py --source biohit --no-boundary --tag no_boundary --data-root /content/data
+"""
+import argparse
+import csv
+import sys
+from pathlib import Path
+from typing import Dict, List
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
+from tqdm import tqdm
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.data.sdg_dataset import SDGTongueDataset
+from src.evaluation.metrics import compute_sample_metrics, summarize_metrics
+from src.losses.boundary_loss import BoundaryAwareLoss
+from src.models.sdg_sam2 import SDGSAM2
+from src.utils.repro import seed_everything
+
+
+def build_sam2_lora(checkpoint: str, config: str, rank: int, device: torch.device):
+    try:
+        from sam2.build_sam import build_sam2  # type: ignore[import-not-found]
+        from peft import LoraConfig, get_peft_model  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise ImportError(
+            "Install sam2 and peft: pip install peft git+https://github.com/facebookresearch/sam2.git"
+        ) from exc
+
+    sam2_model = build_sam2(config, checkpoint, device=device)
+    for p in sam2_model.parameters():
+        p.requires_grad = False
+
+    lora_cfg = LoraConfig(
+        r=rank,
+        lora_alpha=rank * 2,
+        target_modules=["qkv", "proj"],
+        lora_dropout=0.05,
+        bias="none",
+    )
+    sam2_model.image_encoder = get_peft_model(sam2_model.image_encoder, lora_cfg)
+    for p in sam2_model.sam_mask_decoder.parameters():
+        p.requires_grad = True
+    return sam2_model
+
+
+@torch.no_grad()
+def evaluate_prompt_free(model: SDGSAM2, loader: DataLoader, device: torch.device) -> Dict[str, float]:
+    """Evaluate strictly without GT boxes (100% prompt-free)."""
+    model.eval()
+    records = []
+    for batch in loader:
+        images = batch["image"].to(device)
+        out = model(images)
+        preds = (torch.sigmoid(out["logits"]) > 0.5).cpu().numpy()
+        targets = (batch["mask"] > 0.5).cpu().numpy()
+        for p, t in zip(preds[:, 0], targets[:, 0]):
+            records.append(compute_sample_metrics(p, t))
+    return summarize_metrics(records)
+
+
+def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
+    seed_everything(seed, deterministic=True)
+    img_size = 1024
+
+    sam2_lora = build_sam2_lora(args.sam2_ckpt, args.sam2_cfg, args.lora_rank, device)
+    model = SDGSAM2(
+        sam2_lora,
+        use_freq=not args.no_freq,
+        use_auto_prompt=not args.no_auto_prompt,
+        use_boundary=not args.no_boundary,
+    ).to(device)
+
+    seg_criterion = BoundaryAwareLoss(
+        rim_weight=0.0 if args.no_boundary else args.rim_weight,
+        edge_weight=0.0 if args.no_boundary else args.edge_weight,
+    )
+
+    train_ds = SDGTongueDataset(args.data_root, args.source, "train", img_size, letterbox=True, augment=True)
+    val_ds = SDGTongueDataset(args.data_root, args.source, "val", img_size, letterbox=True, augment=False)
+    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=2, pin_memory=True)
+    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=2, pin_memory=True)
+
+    params = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(params, lr=args.lr, weight_decay=1e-4)
+
+    best_val = -1.0
+    best_state = None
+    for epoch in range(1, args.epochs + 1):
+        model.train()
+        pbar = tqdm(train_loader, desc=f"[sdg-{args.tag}|seed={seed}] ep {epoch}/{args.epochs}", leave=False)
+        for batch in pbar:
+            images = batch["image"].to(device)
+            targets = batch["mask"].to(device)
+            gt_boxes_norm = batch["bbox"].to(device) / float(img_size)
+
+            out = model(images)
+            loss = seg_criterion(out["logits"], targets)
+
+            if not args.no_auto_prompt:
+                box_loss = F.smooth_l1_loss(out["pred_boxes_norm"], gt_boxes_norm)
+                coarse_loss = F.binary_cross_entropy_with_logits(out["coarse_logits"], targets)
+                loss = loss + args.box_weight * box_loss + 0.5 * coarse_loss
+
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            pbar.set_postfix(loss=f"{loss.item():.4f}")
+
+        val_stats = evaluate_prompt_free(model, val_loader, device)
+        if val_stats["dice_mean"] > best_val:
+            best_val = val_stats["dice_mean"]
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+    if best_state is not None:
+        model.load_state_dict({k: v.to(device) for k, v in best_state.items()})
+
+    results = []
+    for tgt in args.targets:
+        test_ds = SDGTongueDataset(args.data_root, tgt, "test", img_size, letterbox=True, augment=False)
+        test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False, num_workers=2, pin_memory=True)
+        stats = evaluate_prompt_free(model, test_loader, device)
+        row = {"model": f"sdg_sam2_{args.tag}", "source": args.source, "target": tgt, "seed": seed, **stats}
+        results.append(row)
+        print(
+            f"seed={seed} | {args.source} -> {tgt:6s} | "
+            f"Dice={stats['dice_mean']:.4f} (p5={stats['dice_p5']:.4f}) | "
+            f"IoU={stats['iou_mean']:.4f} | HD95={stats['hd95_mean']:.2f}"
+        )
+    return results
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--source", default="biohit", choices=["biohit", "sm", "expert"])
+    ap.add_argument("--targets", nargs="+", default=["biohit", "sm", "expert"])
+    ap.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
+    ap.add_argument("--data-root", default="/content/data")
+    ap.add_argument("--epochs", type=int, default=20)
+    ap.add_argument("--batch-size", type=int, default=4)
+    ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--lora-rank", type=int, default=8)
+    ap.add_argument("--rim-weight", type=float, default=2.0)
+    ap.add_argument("--edge-weight", type=float, default=0.5)
+    ap.add_argument("--box-weight", type=float, default=2.0)
+    ap.add_argument("--no-freq", action="store_true")
+    ap.add_argument("--no-auto-prompt", action="store_true")
+    ap.add_argument("--no-boundary", action="store_true")
+    ap.add_argument("--tag", default="full")
+    ap.add_argument("--sam2-ckpt", default="checkpoints/sam2.1_hiera_small.pt")
+    ap.add_argument("--sam2-cfg", default="configs/sam2.1/sam2.1_hiera_s.yaml")
+    ap.add_argument("--out-csv", default=None)
+    args = ap.parse_args()
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    all_rows: List[Dict] = []
+    for seed in args.seeds:
+        all_rows.extend(train_and_eval_seed(args, seed, device))
+
+    out_path = Path(args.out_csv or f"outputs/metrics/phase2_sdg_{args.tag}_{args.source}.csv")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(all_rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(all_rows)
+    print(f"Saved results to {out_path}")
+
+    print("\n=== Multi-seed Summary (Prompt-Free) ===")
+    for tgt in args.targets:
+        sub = [r for r in all_rows if r["target"] == tgt]
+        d = np.array([r["dice_mean"] for r in sub])
+        h = np.array([r["hd95_mean"] for r in sub])
+        p5 = np.array([r["dice_p5"] for r in sub])
+        print(
+            f"{args.source} -> {tgt:6s} | "
+            f"Dice: {d.mean():.4f} ± {d.std():.4f} | "
+            f"p5: {p5.mean():.4f} | HD95: {h.mean():.2f} ± {h.std():.2f}"
+        )
+
+
+if __name__ == "__main__":
+    main()
