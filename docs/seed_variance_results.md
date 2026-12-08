@@ -1,6 +1,6 @@
 # Dao động giữa các lần huấn luyện (baseline U-Net, train BioHit)
 
-Script: `research/seed_variance.py`. Kết quả thô: `research/outputs/seed_variance.csv` (nếu đã chạy xong và lưu), log do người dùng tự chạy ngày 11/11/2026.
+Script: `scripts/seed_variance.py`. Kết quả thô: `outputs/metrics/seed_variance.csv`, chạy ngày 11/11/2026.
 Thiết lập như `baseline_cross.py`: U-Net từ đầu, 210 ảnh BioHit, 15 epoch, BCE+Dice, Adam 1e-3, lật ngang. 6 lần chạy, seed [0, 0, 1, 2, 3, 4]. Mỗi lần đo Dice trên test của BioHit (n=60), Tongue-Expert (n=1.199), SM-Tongue (n=409), theo hai cách chọn checkpoint: `best_val` (epoch tốt nhất trên 30 ảnh val của BioHit) và `last` (epoch cuối).
 
 ## Kết quả thô
@@ -38,7 +38,7 @@ Cùng seed 0 chạy hai lần: chênh Dice SM-Tongue **0,185** (best_val) và **
 
 - Một lần chạy ở ngoài miền có sai số cỡ ±0,13 Dice (hai độ lệch chuẩn) trên SM-Tongue. Chênh lệch giữa hai model dưới khoảng 0,15 Dice không đáng tin nếu chỉ chạy một lần. Phải dùng nhiều seed và khoảng tin cậy.
 - Câu "thứ hạng model đảo lộn" trong các paper khác có thể một phần là nhiễu huấn luyện. Đây là suy đoán, chưa kiểm chứng paper nào đã tính đến điều này.
-- Pilot G6: biến thể SAM đạt 0,914–0,928, cao hơn mọi giá trị baseline đã đo (lớn nhất 0,8135 trong số 12 con số ngoài miền SM-Tongue của các lần chạy; mức tăng lớn hơn 0,10). Nên mức tăng khó chỉ là nhiễu huấn luyện của baseline. Nhưng bản thân các biến thể thích nghi chưa được lặp seed, nên độ dao động của chúng chưa biết.
+- (Ghi chú lịch sử) Ở thử nghiệm pilot cũ theo hướng G6, biến thể SAM đạt 0,914–0,928; hiện tại dự án đã chuyển sang hướng **Single-Source Domain Generalization (SDG)** nên kết quả này chỉ dùng để tham khảo thêm.
 
 ## Hạn chế
 - Chỉ 6 lần chạy, trong đó 1 cặp lặp seed. Độ lệch chuẩn từ 5 giá trị có độ tin cậy thấp.

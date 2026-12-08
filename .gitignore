@@ -1,4 +1,4 @@
-﻿# Python
+# Python
 __pycache__/
 *.py[cod]
 *.pyo
@@ -11,7 +11,6 @@ venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.streamlit/secrets.toml
 
 # IDE and OS
 .vscode/
@@ -22,24 +21,24 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.log
+*.err
 
-
-# Dataset
+# Datasets
 data/
 dataset/
 datasets/
 groundtruth/
 
 # Model checkpoints and weights
-outputs/checkpoints/
+outputs/checkpoints/*
+!outputs/checkpoints/.gitkeep
 checkpoints/
 *.pth
 *.pt
+*.ckpt
+*.safetensors
 
-# Experiment outputs
+# Experiment logs and temporary outputs
+outputs/logs/*
+!outputs/logs/.gitkeep
 outputs/predictions/
-outputs/logs/
-
-# Research: sample images contain faces; empty error logs
-research/outputs/montage_*.png
-research/outputs/*.err

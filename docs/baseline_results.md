@@ -1,10 +1,10 @@
 # Baseline cross-dataset (U-Net, train một bộ, test cả ba)
 
-Script: `research/baseline_cross.py`. Kết quả thô: `research/outputs/baseline_cross_unet.csv`, log `baseline_cross.log`.
+Script: `scripts/baseline_cross.py`. Kết quả thô: `outputs/metrics/baseline_cross_unet.csv`.
 
 ## Thiết lập
 - Model: U-Net tự viết trong `src/models/unet.py` (base_channels=16), train từ đầu, không pretrained.
-- Dữ liệu: split cố định `research/splits/` (SM đã bỏ 111 bản trùng). Mỗi nguồn train đúng **210 ảnh** (bằng BioHit) để ngân sách như nhau; val và test dùng toàn bộ split.
+- Dữ liệu: split cố định `splits/` (SM đã bỏ 111 bản trùng). Mỗi nguồn train đúng **210 ảnh** (bằng BioHit) để ngân sách như nhau; val và test dùng toàn bộ split.
 - Ảnh và mask resize về 256×256 (không giữ tỷ lệ), mask nhị phân ngưỡng 127.
 - 15 epoch, batch 16, Adam lr 1e-3, loss BCE + Dice, chỉ augmentation lật ngang. Chọn checkpoint theo Dice trên val của bộ nguồn.
 - **1 seed duy nhất.**

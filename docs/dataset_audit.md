@@ -1,7 +1,7 @@
 # Audit dataset (3 bộ có mask)
 
-Script: `research/audit_datasets.py`. Dữ liệu giải nén tại `C:/tongue-data/{biohit,expert,sm}` (ngoài repo).
-Chi tiết: `research/outputs/audit_summary.json`, `audit_per_image.csv`, `audit_duplicates.csv`.
+Script: `scripts/audit_datasets.py`. Dữ liệu giải nén tại `C:/tongue-data/{biohit,expert,sm}` (ngoài repo).
+Chi tiết: `outputs/metrics/audit_summary.json`, `outputs/metrics/audit_duplicates.csv`.
 
 | | BioHit | Tongue-Expert | SM-Tongue |
 |---|---|---|---|
@@ -19,7 +19,7 @@ Trùng giữa các bộ (dHash, ngưỡng Hamming ≤ 10): **0**.
 1. **SM-Tongue có 111 cặp ảnh giống hệt từng pixel, mask cũng giống hệt.** Nếu split ngẫu nhiên thì một bản có thể nằm ở train, bản kia ở test, làm kết quả bị thổi phồng. Cần loại trùng hoặc split theo nhóm trước khi train.
 2. **Mask của Tongue-Expert lưu dạng JPEG,** có tới ~100 giá trị xám khác nhau do nén. Phải binarize (ngưỡng 127) khi nạp. Biên mask có sai số nhỏ do nén, đáng lưu ý khi đo boundary metric.
 3. **Khung hình rất khác nhau giữa các bộ.** Tongue-Expert là ảnh crop sát lưỡi (lưỡi chiếm ~56% ảnh, kích thước thay đổi). BioHit và SM-Tongue lưỡi chiếm ~20%. Đây là domain shift thật, thuận lợi cho Gap A, nhưng cũng là biến nhiễu: cần resize/crop thống nhất và báo cáo riêng.
-4. **Chuẩn annotation nhất quán** (xem 12 mẫu ngẫu nhiên mỗi bộ, `research/outputs/montage_*.png`): cả ba bộ chỉ lấy thân lưỡi, không gồm môi và răng, biên trên đi theo mép miệng.
+4. **Chuẩn annotation nhất quán** (xem 12 mẫu ngẫu nhiên mỗi bộ): cả ba bộ chỉ lấy thân lưỡi, không gồm môi và răng, biên trên đi theo mép miệng.
    - BioHit: ảnh lab có nền khăn giấy, mask mượt nhưng khá thô, một số biên trên cắt phẳng.
    - Tongue-Expert: crop sát, lưỡi chạm mép ảnh nên biên trên trùng mép ảnh. Mask bám biên tốt.
    - SM-Tongue: nền, ánh sáng, góc chụp và khẩu trang rất đa dạng, có cả trẻ em. Mask nhìn như vẽ tay, biên hơi lỏng và lởm chởm.
@@ -29,7 +29,7 @@ Trùng giữa các bộ (dHash, ngưỡng Hamming ≤ 10): **0**.
 ## Việc tiếp theo
 
 - (Đã xong) xem trực quan 12 ảnh/bộ.
-- (Đã xong) split cố định tại `research/splits/` (seed 0, 70/10/20, SM đã bỏ 111 bản trùng).
+- (Đã xong) split cố định tại `splits/` (seed 0, 70/10/20, SM đã bỏ 111 bản trùng).
 - Chạy baseline cross-dataset nhỏ (U-Net) để đo mức sụt hiệu năng.
 
 ## Kiểm tra nguồn gốc mask của Tongue-Expert (11/11/2026)
