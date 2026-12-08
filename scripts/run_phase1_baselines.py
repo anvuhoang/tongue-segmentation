@@ -71,13 +71,13 @@ def forward_sam2_box(sam2_model, images: torch.Tensor, boxes: torch.Tensor) -> t
     x = (images - mean) / std
 
     backbone_out = sam2_model.forward_image(x)
-    _, vision_feats, _, _ = sam2_model._prepare_backbone_features(backbone_out)
+    _, vision_feats, _, feat_sizes = sam2_model._prepare_backbone_features(backbone_out)
     if sam2_model.directly_add_no_mem_embed:
         vision_feats[-1] = vision_feats[-1] + sam2_model.no_mem_embed
 
     feats = [
         feat.permute(1, 2, 0).view(images.shape[0], -1, *feat_size)
-        for feat, feat_size in zip(vision_feats[::-1], sam2_model._bb_feat_sizes[::-1])
+        for feat, feat_size in zip(vision_feats[::-1], feat_sizes[::-1])
     ][::-1]
     image_embed = feats[-1]
     high_res_feats = feats[:-1]
