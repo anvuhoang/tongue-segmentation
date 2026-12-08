@@ -23,11 +23,11 @@ Thumbs.db
 *.log
 *.err
 
-# Datasets
-data/
-dataset/
-datasets/
-groundtruth/
+# Datasets (root-level only, so src/data/ is tracked)
+/data/
+/dataset/
+/datasets/
+/groundtruth/
 
 # Model checkpoints and weights
 outputs/checkpoints/*
