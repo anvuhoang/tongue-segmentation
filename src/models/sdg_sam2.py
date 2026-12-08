@@ -85,7 +85,10 @@ class AutoPromptHead(nn.Module):
 
     def forward(self, image_embed: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         coarse_logits = self.coarse_conv(image_embed)
-        pooled = image_embed.mean(dim=(-2, -1))
+        # Foreground-attended pooling focuses box regression strictly on the tongue region
+        attn = torch.sigmoid(coarse_logits)
+        attn_norm = attn / (attn.sum(dim=(-2, -1), keepdim=True) + 1e-6)
+        pooled = (image_embed * attn_norm).sum(dim=(-2, -1))
         cxywh = self.box_mlp(pooled)
         cx, cy, bw, bh = cxywh.unbind(dim=-1)
         x1 = (cx - 0.5 * bw).clamp(0.0, 1.0)

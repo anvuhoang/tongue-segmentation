@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Dict, List
 
 import numpy as np
+from scipy.ndimage import label as cc_label
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
@@ -57,12 +58,24 @@ def build_sam2_lora(checkpoint: str, config: str, rank: int, device: torch.devic
     return sam2_model
 
 
+def keep_largest_cc(mask: np.ndarray) -> np.ndarray:
+    """Keep only the largest connected foreground component to remove stray specks."""
+    labeled, num_features = cc_label(mask)
+    if num_features <= 1:
+        return mask
+    counts = np.bincount(labeled.ravel())
+    counts[0] = 0  # ignore background
+    largest_id = int(counts.argmax())
+    return labeled == largest_id
+
+
 @torch.no_grad()
 def evaluate_prompt_free(
     model: SDGSAM2,
     loader: DataLoader,
     device: torch.device,
     fast_val: bool = False,
+    keep_lcc: bool = True,
 ) -> Dict[str, float]:
     """Evaluate strictly without GT boxes (100% prompt-free)."""
     model.eval()
@@ -80,6 +93,8 @@ def evaluate_prompt_free(
                 denom = float(p.sum() + t.sum())
                 records.append({"dice": (2.0 * tp) / denom if denom > 0 else 1.0, "iou": 0.0, "hd95": 0.0})
             else:
+                if keep_lcc:
+                    p = keep_largest_cc(p)
                 records.append(compute_sample_metrics(p, t))
     return summarize_metrics(records)
 
@@ -148,7 +163,7 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
     for tgt in args.targets:
         test_ds = SDGTongueDataset(args.data_root, tgt, "test", img_size, letterbox=True, augment=False)
         test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False, num_workers=2, pin_memory=True)
-        stats = evaluate_prompt_free(model, test_loader, device)
+        stats = evaluate_prompt_free(model, test_loader, device, keep_lcc=not args.no_lcc)
         row = {"model": f"sdg_sam2_{args.tag}", "source": args.source, "target": tgt, "seed": seed, **stats}
         results.append(row)
         print(
@@ -175,6 +190,7 @@ def main() -> None:
     ap.add_argument("--no-freq", action="store_true")
     ap.add_argument("--no-auto-prompt", action="store_true")
     ap.add_argument("--no-boundary", action="store_true")
+    ap.add_argument("--no-lcc", action="store_true")
     ap.add_argument("--tag", default="full")
     ap.add_argument("--sam2-ckpt", default="checkpoints/sam2.1_hiera_small.pt")
     ap.add_argument("--sam2-cfg", default="configs/sam2.1/sam2.1_hiera_s.yaml")
