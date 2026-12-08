@@ -1,7 +1,9 @@
-﻿numpy
+numpy
 Pillow
-streamlit
 matplotlib
 tqdm
+scipy
 torch
 torchvision
+transformers
+peft
