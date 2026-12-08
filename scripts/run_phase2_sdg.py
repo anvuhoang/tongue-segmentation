@@ -58,17 +58,29 @@ def build_sam2_lora(checkpoint: str, config: str, rank: int, device: torch.devic
 
 
 @torch.no_grad()
-def evaluate_prompt_free(model: SDGSAM2, loader: DataLoader, device: torch.device) -> Dict[str, float]:
+def evaluate_prompt_free(
+    model: SDGSAM2,
+    loader: DataLoader,
+    device: torch.device,
+    fast_val: bool = False,
+) -> Dict[str, float]:
     """Evaluate strictly without GT boxes (100% prompt-free)."""
     model.eval()
     records = []
+    use_amp = device.type == "cuda"
     for batch in loader:
         images = batch["image"].to(device)
-        out = model(images)
-        preds = (torch.sigmoid(out["logits"]) > 0.5).cpu().numpy()
+        with torch.amp.autocast("cuda", enabled=use_amp):
+            out = model(images)
+        preds = (torch.sigmoid(out["logits"].float()) > 0.5).cpu().numpy()
         targets = (batch["mask"] > 0.5).cpu().numpy()
         for p, t in zip(preds[:, 0], targets[:, 0]):
-            records.append(compute_sample_metrics(p, t))
+            if fast_val:
+                tp = float(np.logical_and(p, t).sum())
+                denom = float(p.sum() + t.sum())
+                records.append({"dice": (2.0 * tp) / denom if denom > 0 else 1.0, "iou": 0.0, "hd95": 0.0})
+            else:
+                records.append(compute_sample_metrics(p, t))
     return summarize_metrics(records)
 
 
@@ -96,6 +108,8 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
 
     params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(params, lr=args.lr, weight_decay=1e-4)
+    use_amp = device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
     best_val = -1.0
     best_state = None
@@ -107,20 +121,22 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
             targets = batch["mask"].to(device)
             gt_boxes_norm = batch["bbox"].to(device) / float(img_size)
 
-            out = model(images)
-            loss = seg_criterion(out["logits"], targets)
+            with torch.amp.autocast("cuda", enabled=use_amp):
+                out = model(images)
+                loss = seg_criterion(out["logits"], targets)
 
-            if not args.no_auto_prompt:
-                box_loss = F.smooth_l1_loss(out["pred_boxes_norm"], gt_boxes_norm)
-                coarse_loss = F.binary_cross_entropy_with_logits(out["coarse_logits"], targets)
-                loss = loss + args.box_weight * box_loss + 0.5 * coarse_loss
+                if not args.no_auto_prompt:
+                    box_loss = F.smooth_l1_loss(out["pred_boxes_norm"], gt_boxes_norm)
+                    coarse_loss = F.binary_cross_entropy_with_logits(out["coarse_logits"], targets)
+                    loss = loss + args.box_weight * box_loss + 0.5 * coarse_loss
 
             optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
             pbar.set_postfix(loss=f"{loss.item():.4f}")
 
-        val_stats = evaluate_prompt_free(model, val_loader, device)
+        val_stats = evaluate_prompt_free(model, val_loader, device, fast_val=True)
         if val_stats["dice_mean"] > best_val:
             best_val = val_stats["dice_mean"]
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}

@@ -97,7 +97,7 @@ class AutoPromptHead(nn.Module):
 
 
 class BoundaryRefinementHead(nn.Module):
-    """Residual boundary refiner fusing decoder logits, high-res FPN feat, and Sobel edges."""
+    """Residual boundary refiner fusing decoder logits, high-res FPN feat, and Sobel edges at 256x256."""
 
     def __init__(self, high_res_channels: int = 32) -> None:
         super().__init__()
@@ -118,11 +118,12 @@ class BoundaryRefinementHead(nn.Module):
         high_res_feat: torch.Tensor,
         edge_map: torch.Tensor,
     ) -> torch.Tensor:
-        feat_up = F.interpolate(
-            high_res_feat, size=logits.shape[-2:], mode="bilinear", align_corners=False
-        )
-        x = torch.cat([logits, feat_up, edge_map], dim=1)
-        return logits + self.net(x)
+        target_hw = high_res_feat.shape[-2:]
+        logits_lr = F.interpolate(logits, size=target_hw, mode="bilinear", align_corners=False)
+        edge_lr = F.interpolate(edge_map, size=target_hw, mode="bilinear", align_corners=False)
+        delta_lr = self.net(torch.cat([logits_lr, high_res_feat, edge_lr], dim=1))
+        delta_hr = F.interpolate(delta_lr, size=logits.shape[-2:], mode="bilinear", align_corners=False)
+        return logits + delta_hr
 
 
 class SDGSAM2(nn.Module):
