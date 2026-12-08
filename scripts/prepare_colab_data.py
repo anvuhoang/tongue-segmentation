@@ -18,14 +18,25 @@ ARCHIVE_EXTS = {".zip", ".gz", ".tgz", ".tar"}
 
 
 def find_archive(drive_dir: Path, name: str) -> Path:
+    if not drive_dir.exists():
+        raise FileNotFoundError(f"Drive directory not found: {drive_dir}")
+
+    import fnmatch
+
     candidates = []
-    for pat in PATTERNS[name]:
-        for p in drive_dir.glob(pat):
-            if p.is_file() and (p.suffix.lower() in ARCHIVE_EXTS or p.name.lower().endswith(".tar.gz")):
-                candidates.append(p)
+    for p in drive_dir.iterdir():
+        if not p.is_file():
+            continue
+        lname = p.name.lower()
+        if not (p.suffix.lower() in ARCHIVE_EXTS or lname.endswith(".tar.gz")):
+            continue
+        if any(fnmatch.fnmatch(lname, pat) for pat in PATTERNS[name]):
+            candidates.append(p)
+
     if not candidates:
+        existing = [p.name for p in drive_dir.iterdir()]
         raise FileNotFoundError(
-            f"No archive matching {PATTERNS[name]} found in {drive_dir}"
+            f"No archive matching {PATTERNS[name]} found in {drive_dir}. Found: {existing}"
         )
     return sorted(candidates)[0]
 
