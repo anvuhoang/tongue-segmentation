@@ -39,9 +39,12 @@ Trên nền **SAM2 + LoRA**, mô hình đề xuất giải quyết trực tiếp
 
 ## 3. Protocol thực nghiệm & Bộ thước đo chuẩn
 
-### Quy chuẩn dữ liệu & Tái lập
+### Quy chuẩn dữ liệu, Hyperparameters & Tái lập
 - **Splits cố định:** Sử dụng toàn bộ file trong `splits/` (seed 0, tỷ lệ 70/10/20; `SM-Tongue` đã loại 111 cặp ảnh–mask trùng). Mask JPEG của `Tongue-Expert` được binarize tại ngưỡng 127.
-- **Tính tất định & Multi-seed:** Bật chế độ deterministic của PyTorch (`src/utils/repro.py`). Mọi cấu hình huấn luyện chạy tối thiểu **3–5 seeds**, báo cáo `Mean ± Std` và kiểm định thống kê **Wilcoxon signed-rank test ($p$-value)**.
+- **Tính tất định & Multi-seed:** Bật chế độ deterministic của PyTorch (`src/utils/repro.py`). Mọi cấu hình huấn luyện chạy tối thiểu **3 seeds (`0, 1, 2`)**, báo cáo `Mean ± Std` và kiểm định thống kê **Wilcoxon signed-rank test ($p$-value)**.
+- **Thông số huấn luyện cố định (bắt buộc giữ giống nhau giữa các seed của cùng một model và giữa các biến thể Ablation):**
+  - Nhóm **`512×512`** (`U-Net`, `DeepLabV3+`, `SegFormer`, `MobileSAM`): `--epochs 25 --batch-size 8 --lr 1e-4 --seeds 0 1 2`
+  - Nhóm **`1024×1024`** (`SAM2-LoRA`, `SDGSAM2`): `--epochs 20 --batch-size 2 --lr 1e-4 --seeds 0 1 2` *(riêng `batch-size >= 2` là bắt buộc cho `fft_amplitude_mix`)*
 
 ### Thước đo đánh giá
 - **Độ khớp vùng (Region):** `Dice`, `IoU`, và `5th-percentile Dice` (đo hiệu năng trên 5% ca khó nhất).

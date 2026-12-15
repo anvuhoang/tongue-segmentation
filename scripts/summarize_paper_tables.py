@@ -46,7 +46,7 @@ def main() -> None:
         ("SegFormer (mit-b2)", ["phase1_segformer_biohit.csv"], 1.0),
         ("MobileSAM", ["phase1_mobilesam_biohit.csv"], 0.5),
         ("SegFormer + MixStyle", ["phase1_segformer_mixstyle_biohit.csv"], 1.0),
-        ("SDGSAM2 (Ours)", ["phase2_sdg_v2_biohit.csv", "phase2_sdg_v2_s12_biohit.csv"], 0.5),
+        ("SDGSAM2 (Ours)", ["phase2_sdg_v2_biohit.csv"], 0.5),
     ]
 
     print("=== TABLE I-A: Train BioHit -> Test SM-Tongue & Expert (HD95 @512) ===")
@@ -62,7 +62,7 @@ def main() -> None:
         ("SegFormer (mit-b2)", ["phase1_segformer_sm.csv"], 1.0),
         ("MobileSAM", ["phase1_mobilesam_sm.csv"], 0.5),
         ("SegFormer + MixStyle", ["phase1_segformer_mixstyle_sm.csv"], 1.0),
-        ("SDGSAM2 (Ours)", ["phase2_sdg_v2_sm.csv", "phase2_sdg_v2_s0_sm.csv", "phase2_sdg_v2_s12_sm.csv"], 0.5),
+        ("SDGSAM2 (Ours)", ["phase2_sdg_v2_sm.csv"], 0.5),
     ]
 
     print("\n=== TABLE I-B: Train SM-Tongue -> Test BioHit (HD95 @512) ===")
@@ -75,7 +75,7 @@ def main() -> None:
         ("w/o Frequency", ["phase2_sdg_v2_no_freq_biohit.csv"], 0.5),
         ("w/o AutoPrompt", ["phase2_sdg_v2_no_autoprompt_biohit.csv"], 0.5),
         ("w/o Boundary", ["phase2_sdg_v2_no_boundary_biohit.csv"], 0.5),
-        ("SDGSAM2 Full", ["phase2_sdg_v2_biohit.csv", "phase2_sdg_v2_s12_biohit.csv"], 0.5),
+        ("SDGSAM2 Full", ["phase2_sdg_v2_biohit.csv"], 0.5),
     ]
 
     print("\n=== TABLE II: Ablation on BioHit -> SM-Tongue (HD95 @512) ===")
