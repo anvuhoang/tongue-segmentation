@@ -21,7 +21,7 @@ Usage (Colab):
 import argparse
 import sys
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -139,7 +139,8 @@ def load_model(name: str, ckpt_path: Path, args, device):
 
 
 @torch.no_grad()
-def predict(name: str, model, x: torch.Tensor, device) -> np.ndarray:
+def predict(name: str, model, x: torch.Tensor, device, lcc: Optional[bool] = None) -> np.ndarray:
+    """lcc=None keeps the historical behaviour (largest connected component for sdgsam2 only)."""
     mean = torch.tensor([0.485, 0.456, 0.406], device=device).view(1, 3, 1, 1)
     std = torch.tensor([0.229, 0.224, 0.225], device=device).view(1, 3, 1, 1)
     size = x.shape[-1]
@@ -153,7 +154,8 @@ def predict(name: str, model, x: torch.Tensor, device) -> np.ndarray:
             if logits.shape[-2:] != (size, size):
                 logits = F.interpolate(logits, size=(size, size), mode="bilinear", align_corners=False)
     pred = (torch.sigmoid(logits.float()) > 0.5).cpu().numpy()[0, 0]
-    return keep_largest_cc(pred) if name == "sdgsam2" else pred
+    use_lcc = (name == "sdgsam2") if lcc is None else lcc
+    return keep_largest_cc(pred) if use_lcc else pred
 
 
 def evaluate(name: str, model, data_root: str, dataset: str, device) -> pd.DataFrame:
