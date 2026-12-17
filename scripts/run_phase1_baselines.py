@@ -26,6 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.data.sdg_dataset import SDGTongueDataset
 from src.evaluation.metrics import compute_sample_metrics, summarize_metrics
+from src.losses.boundary_loss import BoundaryAwareLoss
+from src.models.sdg_sam2 import fft_amplitude_mix
 from src.models.unet import UNet
 from src.utils.repro import seed_everything
 
@@ -300,17 +302,21 @@ def run_single_seed(args, seed: int, device: torch.device) -> List[Dict]:
         optimizer = torch.optim.AdamW(params, lr=args.lr, weight_decay=1e-4)
         use_amp = device.type == "cuda"
         scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+        # Optional controls that give a baseline the same training recipe as SDGSAM2.
+        seg_loss = BoundaryAwareLoss(rim_weight=2.0, edge_weight=0.5) if args.boundary_loss else dice_bce_loss
 
         best_val = -1.0
         best_state = None
         for epoch in range(1, args.epochs + 1):
             model.train()
-            pbar = tqdm(train_loader, desc=f"[{args.model}|seed={seed}] ep {epoch}/{args.epochs}", leave=False)
+            pbar = tqdm(train_loader, desc=f"[{args.model}{args.tag}|seed={seed}] ep {epoch}/{args.epochs}", leave=False)
             for batch in pbar:
                 targets = batch["mask"].to(device)
+                if args.fft_mix:
+                    batch["image"] = fft_amplitude_mix(batch["image"].to(device))
                 with torch.amp.autocast("cuda", enabled=use_amp):
                     logits = predict_logits(args.model, model, batch, device)
-                    loss = dice_bce_loss(logits, targets)
+                    loss = seg_loss(logits, targets)
                 optimizer.zero_grad()
                 scaler.scale(loss).backward()
                 scaler.step(optimizer)
@@ -330,7 +336,7 @@ def run_single_seed(args, seed: int, device: torch.device) -> List[Dict]:
         test_ds = SDGTongueDataset(args.data_root, tgt, "test", img_size, letterbox=True, augment=False)
         test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False, num_workers=2, pin_memory=True)
         stats = evaluate_loader(args.model, model, test_loader, device)
-        row = {"model": args.model, "source": args.source, "target": tgt, "seed": seed, **stats}
+        row = {"model": f"{args.model}{args.tag}", "source": args.source, "target": tgt, "seed": seed, **stats}
         results.append(row)
         print(
             f"seed={seed} | {args.source} -> {tgt:6s} | "
@@ -368,6 +374,9 @@ def main() -> None:
     ap.add_argument("--sam2-cfg", default="configs/sam2.1/sam2.1_hiera_s.yaml")
     ap.add_argument("--mobilesam-ckpt", default="checkpoints/mobile_sam.pt")
     ap.add_argument("--out-csv", default=None)
+    ap.add_argument("--fft-mix", action="store_true", help="Apply SDGSAM2's FFT amplitude mix at train time.")
+    ap.add_argument("--boundary-loss", action="store_true", help="Use SDGSAM2's BoundaryAwareLoss instead of Dice+BCE.")
+    ap.add_argument("--tag", default="", help="Suffix for the model name and default CSV, e.g. _1024.")
     args = ap.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -376,7 +385,7 @@ def main() -> None:
     for seed in seeds:
         all_rows.extend(run_single_seed(args, seed, device))
 
-    out_path = Path(args.out_csv or f"outputs/metrics/phase1_{args.model}_{args.source}.csv")
+    out_path = Path(args.out_csv or f"outputs/metrics/phase1_{args.model}{args.tag}_{args.source}.csv")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(all_rows[0].keys()))

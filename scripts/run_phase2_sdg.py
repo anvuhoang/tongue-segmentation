@@ -45,14 +45,16 @@ def build_sam2_lora(checkpoint: str, config: str, rank: int, device: torch.devic
     for p in sam2_model.parameters():
         p.requires_grad = False
 
-    lora_cfg = LoraConfig(
-        r=rank,
-        lora_alpha=rank * 2,
-        target_modules=["qkv", "proj"],
-        lora_dropout=0.05,
-        bias="none",
-    )
-    sam2_model.image_encoder = get_peft_model(sam2_model.image_encoder, lora_cfg)
+    # rank <= 0 means a fully frozen image encoder (no LoRA); decoder and heads still train.
+    if rank > 0:
+        lora_cfg = LoraConfig(
+            r=rank,
+            lora_alpha=rank * 2,
+            target_modules=["qkv", "proj"],
+            lora_dropout=0.05,
+            bias="none",
+        )
+        sam2_model.image_encoder = get_peft_model(sam2_model.image_encoder, lora_cfg)
     for p in sam2_model.sam_mask_decoder.parameters():
         p.requires_grad = True
     return sam2_model
