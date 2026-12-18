@@ -1,78 +1,343 @@
-"""Clean Color-Shift Diagnostic on BioHit -> SM-Tongue (3 modes: raw, color_stats, color_fft_narrow).
 
-Saves trained checkpoints and per-image metrics so we never need to retrain, and
-logs pixel correlation with original SM images to verify zero image distortion.
-
-Usage on Colab Pro:
-    python scripts/run_domain_shift_diagnostic.py --models segformer sdgsam2 --data-root /content/data
 """
+Controlled Domain-Shift Diagnostic: BioHit -> SM-Tongue
+
+Modes:
+    raw          : Original SM-Tongue images.
+    color        : Hue and saturation perturbation.
+    illumination : Brightness and contrast perturbation.
+    frequency    : Symmetric radial frequency attenuation.
+    geometry     : Affine transformation applied to image and mask.
+
+Models:
+    unet
+    segformer
+    sdgsam2
+
+The models are trained on BioHit only.
+SM-Tongue test images are used only for evaluation.
+
+Outputs:
+    outputs/checkpoints/diag_{model}_biohit_seed0.pt
+    outputs/metrics/diagnostic_sm_controlled.csv
+
+Usage:
+    python scripts/run_domain_shift_diagnostic.py \
+        --models segformer sdgsam2 \
+        --data-root YOUR_DATA_ROOT
+"""
+
 import argparse
 import csv
 import sys
+import math
+
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 import numpy as np
 import torch
 import torch.nn.functional as F
+
 from PIL import Image
 from tqdm import tqdm
+import torchvision.transforms.functional as TF
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.eval_qualitative_and_stats import train_model_512, train_sdgsam2
+from scripts.eval_qualitative_and_stats import (
+    train_model_512,
+    train_sdgsam2,
+)
+
 from scripts.run_phase2_sdg import keep_largest_cc
-from src.data.sdg_dataset import SPLITS_DIR, _index_stems, letterbox_pair, resolve_dataset_dirs
-from src.evaluation.metrics import compute_sample_metrics, summarize_metrics
+
+from src.data.sdg_dataset import (
+    SPLITS_DIR,
+    _index_stems,
+    letterbox_pair,
+    resolve_dataset_dirs,
+)
+
+from src.evaluation.metrics import (
+    compute_sample_metrics,
+    summarize_metrics,
+)
 
 
-def compute_biohit_refs(
-    data_root: str, img_size: int, low_freq_ratio: float = 0.03
-) -> Tuple[torch.Tensor, torch.Tensor, List[torch.Tensor], torch.Tensor]:
-    """Compute BioHit train channel mean/std and sample low-freq FFT amplitudes."""
-    img_dir, _ = resolve_dataset_dirs(Path(data_root), "biohit")
-    img_map = _index_stems(img_dir)
-    stems = (SPLITS_DIR / "biohit_train.txt").read_text(encoding="utf-8").split()
+# ============================================================
+# 1. CONTROLLED IMAGE TRANSFORMATIONS
+# ============================================================
 
-    ch_means, ch_stds, sample_amps = [], [], []
-    for idx, s in enumerate(stems):
-        im = Image.open(img_map[s]).convert("RGB")
-        im_lb, _ = letterbox_pair(im, Image.new("L", im.size, 0), img_size)
-        arr = np.asarray(im_lb, dtype=np.float32) / 255.0
-        t = torch.from_numpy(arr).permute(2, 0, 1)  # [3, H, W]
-        ch_means.append(t.mean(dim=(1, 2)))
-        ch_stds.append(t.std(dim=(1, 2)))
-        if idx < 30:  # keep 30 representative BioHit amplitude spectra (not dataset mean)
-            fft = torch.fft.fftshift(torch.fft.fft2(t, dim=(-2, -1)), dim=(-2, -1))
-            sample_amps.append(torch.abs(fft))
+def apply_color_shift(
+    x: torch.Tensor,
+    hue: float = 0.04,
+    saturation: float = 0.80,
+) -> torch.Tensor:
+    """
+    Modify chromatic appearance while preserving geometry.
 
-    ref_mean = torch.stack(ch_means).mean(dim=0).view(3, 1, 1)
-    ref_std = torch.stack(ch_stds).mean(dim=0).view(3, 1, 1)
+    Args:
+        x: RGB image [3, H, W], range [0, 1].
+        hue: Hue rotation factor.
+        saturation: Saturation multiplier.
 
-    cy, cx = img_size // 2, img_size // 2
-    rh = max(1, int(img_size * low_freq_ratio * 0.5))
-    rw = max(1, int(img_size * low_freq_ratio * 0.5))
-    lf_mask = torch.zeros((1, img_size, img_size), dtype=torch.float32)
-    lf_mask[:, cy - rh : cy + rh, cx - rw : cx + rw] = 1.0
-    return ref_mean, ref_std, sample_amps, lf_mask
+    Returns:
+        Transformed RGB image.
+    """
 
+    x = TF.adjust_hue(x, hue_factor=hue)
+    x = TF.adjust_saturation(
+        x,
+        saturation_factor=saturation,
+    )
 
-def apply_color_stats(x: torch.Tensor, ref_mean: torch.Tensor, ref_std: torch.Tensor) -> torch.Tensor:
-    """Match per-channel mean and std of x to BioHit train statistics."""
-    mu = x.mean(dim=(1, 2), keepdim=True)
-    sig = x.std(dim=(1, 2), keepdim=True).clamp(min=1e-5)
-    return ((x - mu) / sig * ref_std + ref_mean).clamp(0.0, 1.0)
+    return x.clamp(0.0, 1.0)
 
 
-def apply_fft_narrow(x: torch.Tensor, ref_amp: torch.Tensor, lf_mask: torch.Tensor) -> torch.Tensor:
-    """Replace only the narrowest 3% center low-frequency FFT amplitude with a sample BioHit spectrum."""
-    fft = torch.fft.fftshift(torch.fft.fft2(x, dim=(-2, -1)), dim=(-2, -1))
-    amp = torch.abs(fft)
-    phase = torch.angle(fft)
-    new_amp = amp * (1.0 - lf_mask) + ref_amp * lf_mask
-    fft_new = torch.polar(new_amp, phase)
-    return torch.fft.ifft2(torch.fft.ifftshift(fft_new, dim=(-2, -1)), dim=(-2, -1)).real.clamp(0.0, 1.0)
+def apply_illumination_shift(
+    x: torch.Tensor,
+    brightness: float = 0.85,
+    contrast: float = 0.90,
+) -> torch.Tensor:
+    """
+    Modify brightness and contrast.
 
+    Args:
+        x: RGB image [3, H, W], range [0, 1].
+
+    Returns:
+        Transformed RGB image.
+    """
+
+    x = TF.adjust_brightness(
+        x,
+        brightness_factor=brightness,
+    )
+
+    x = TF.adjust_contrast(
+        x,
+        contrast_factor=contrast,
+    )
+
+    return x.clamp(0.0, 1.0)
+
+
+def apply_frequency_shift(
+    x: torch.Tensor,
+    strength: float = 0.50,
+    center: float = 0.10,
+    bandwidth: float = 0.025,
+) -> torch.Tensor:
+    """
+    Attenuate a symmetric radial frequency band.
+
+    This implementation does not borrow Fourier amplitudes
+    from another image.
+
+    Args:
+        x: RGB image [3, H, W].
+        strength: Attenuation strength, between 0 and 1.
+        center: Center frequency in cycles/pixel.
+        bandwidth: Gaussian bandwidth.
+
+    Returns:
+        Filtered RGB image.
+    """
+
+    _, h, w = x.shape
+
+    fy = torch.fft.fftfreq(
+        h,
+        device=x.device,
+    )
+
+    fx = torch.fft.fftfreq(
+        w,
+        device=x.device,
+    )
+
+    yy, xx = torch.meshgrid(
+        fy,
+        fx,
+        indexing="ij",
+    )
+
+    radius = torch.sqrt(
+        xx ** 2 + yy ** 2
+    )
+
+    band = torch.exp(
+        -0.5 * (
+            (radius - center) / bandwidth
+        ) ** 2
+    )
+
+    transfer = (
+        1.0 - strength * band
+    )
+
+    fft = torch.fft.fft2(
+        x,
+        dim=(-2, -1),
+    )
+
+    filtered_fft = (
+        fft * transfer.unsqueeze(0)
+    )
+
+    result = torch.fft.ifft2(
+        filtered_fft,
+        dim=(-2, -1),
+    ).real
+
+    return result.clamp(0.0, 1.0)
+
+
+def apply_geometry_shift(
+    x: torch.Tensor,
+    mask: torch.Tensor,
+    angle: float = 5.0,
+    translate_x: float = 0.03,
+    translate_y: float = 0.0,
+    scale: float = 0.95,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Apply identical affine transformation to image and mask.
+
+    Image:
+        Bilinear interpolation.
+
+    Mask:
+        Nearest-neighbor interpolation.
+
+    Args:
+        x: RGB image [3, H, W].
+        mask: Binary mask [H, W].
+        angle: Rotation in degrees.
+        translate_x: Horizontal translation in normalized coordinates.
+        translate_y: Vertical translation in normalized coordinates.
+        scale: Isotropic scaling factor.
+
+    Returns:
+        Transformed image and binary mask.
+    """
+
+    radians = math.radians(angle)
+
+    cos_a = math.cos(radians) * scale
+    sin_a = math.sin(radians) * scale
+
+    theta = torch.tensor(
+        [
+            [
+                [cos_a, -sin_a, translate_x],
+                [sin_a, cos_a, translate_y],
+            ]
+        ],
+        dtype=x.dtype,
+        device=x.device,
+    )
+
+    xb = x.unsqueeze(0)
+
+    mb = (
+        mask.float()
+        .unsqueeze(0)
+        .unsqueeze(0)
+    )
+
+    grid = F.affine_grid(
+        theta,
+        xb.size(),
+        align_corners=False,
+    )
+
+    transformed_x = F.grid_sample(
+        xb,
+        grid,
+        mode="bilinear",
+        padding_mode="zeros",
+        align_corners=False,
+    )
+
+    transformed_mask = F.grid_sample(
+        mb,
+        grid,
+        mode="nearest",
+        padding_mode="zeros",
+        align_corners=False,
+    )
+
+    transformed_x = transformed_x.squeeze(0)
+    transformed_mask = (
+        transformed_mask.squeeze(0).squeeze(0) > 0.5
+    )
+
+    return (
+        transformed_x.clamp(0.0, 1.0),
+        transformed_mask,
+    )
+
+
+# ============================================================
+# 2. MODEL INFERENCE
+# ============================================================
+
+def get_model_logits(
+    model_name: str,
+    model,
+    xb: torch.Tensor,
+    img_size: int,
+    mean: torch.Tensor,
+    std: torch.Tensor,
+) -> torch.Tensor:
+    """
+    Return segmentation logits for each supported architecture.
+    """
+
+    if model_name == "unet":
+
+        logits = model(xb)
+
+    elif model_name == "segformer":
+
+        outputs = model(
+            (xb - mean) / std
+        )
+
+        logits = F.interpolate(
+            outputs.logits,
+            size=(img_size, img_size),
+            mode="bilinear",
+            align_corners=False,
+        )
+
+    elif model_name == "sdgsam2":
+
+        outputs = model(xb)
+
+        logits = outputs["logits"]
+
+        if logits.shape[-2:] != (img_size, img_size):
+            logits = F.interpolate(
+                logits,
+                size=(img_size, img_size),
+                mode="bilinear",
+                align_corners=False,
+            )
+
+    else:
+        raise ValueError(
+            f"Unsupported model: {model_name}"
+        )
+
+    return logits
+
+
+# ============================================================
+# 3. EVALUATION
+# ============================================================
 
 @torch.no_grad()
 def evaluate_mode(
@@ -81,119 +346,438 @@ def evaluate_mode(
     data_root: str,
     mode: str,
     img_size: int,
-    ref_mean: torch.Tensor,
-    ref_std: torch.Tensor,
-    sample_amps: List[torch.Tensor],
-    lf_mask: torch.Tensor,
     device: torch.device,
 ) -> Tuple[Dict[str, float], float]:
-    img_dir, mask_dir = resolve_dataset_dirs(Path(data_root), "sm")
+
+    img_dir, mask_dir = resolve_dataset_dirs(
+        Path(data_root),
+        "sm",
+    )
+
     img_map = _index_stems(img_dir)
     mask_map = _index_stems(mask_dir)
-    stems = (SPLITS_DIR / "sm_test.txt").read_text(encoding="utf-8").split()
 
-    mean = torch.tensor([0.485, 0.456, 0.406], device=device).view(1, 3, 1, 1)
-    std = torch.tensor([0.229, 0.224, 0.225], device=device).view(1, 3, 1, 1)
-    hd_scale = 0.5 if model_name == "sdgsam2" else 1.0
+    stems = (
+        SPLITS_DIR / "sm_test.txt"
+    ).read_text(
+        encoding="utf-8"
+    ).split()
+
+    mean = torch.tensor(
+        [0.485, 0.456, 0.406],
+        device=device,
+    ).view(1, 3, 1, 1)
+
+    std = torch.tensor(
+        [0.229, 0.224, 0.225],
+        device=device,
+    ).view(1, 3, 1, 1)
+
+    hd_scale = (
+        0.5 if model_name == "sdgsam2" else 1.0
+    )
+
     use_amp = device.type == "cuda"
 
     model.eval()
-    records, corrs = [], []
-    for idx, stem in enumerate(tqdm(stems, desc=f"[{model_name}|{mode}]", leave=False)):
-        im = Image.open(img_map[stem]).convert("RGB")
-        mask = Image.open(mask_map[stem]).convert("L")
-        im_lb, mask_lb = letterbox_pair(im, mask, img_size)
-        x_orig = torch.from_numpy(np.asarray(im_lb, dtype=np.float32) / 255.0).permute(2, 0, 1)
 
-        if mode == "color_stats":
-            x = apply_color_stats(x_orig, ref_mean, ref_std)
-        elif mode == "color_fft_narrow":
-            x = apply_fft_narrow(x_orig, sample_amps[idx % len(sample_amps)], lf_mask)
-        else:
-            x = x_orig
+    records = []
+    corrs = []
 
-        c1 = x_orig.flatten() - x_orig.mean()
-        c2 = x.flatten() - x.mean()
-        corrs.append(float((c1 * c2).sum() / (c1.norm() * c2.norm() + 1e-8)))
+    for stem in tqdm(
+        stems,
+        desc=f"[{model_name}|{mode}]",
+        leave=False,
+    ):
 
-        xb = x.unsqueeze(0).to(device)
-        with torch.amp.autocast("cuda", enabled=use_amp):
-            if model_name == "unet":
-                logits = model(xb)
-            elif model_name == "segformer":
-                logits = F.interpolate(
-                    model((xb - mean) / std).logits,
-                    size=(img_size, img_size),
-                    mode="bilinear",
-                    align_corners=False,
-                )
-            else:
-                logits = model(xb)["logits"]
+        # ----------------------------------------------------
+        # Load image and mask
+        # ----------------------------------------------------
 
-        pred = (torch.sigmoid(logits.float()) > 0.5).cpu().numpy()[0, 0]
-        if model_name == "sdgsam2":
-            pred = keep_largest_cc(pred)
-        tgt = np.asarray(mask_lb, dtype=np.uint8) > 127
+        im = Image.open(
+            img_map[stem]
+        ).convert("RGB")
 
-        m = compute_sample_metrics(pred, tgt)
-        m["hd95"] *= hd_scale
-        records.append(m)
+        mask = Image.open(
+            mask_map[stem]
+        ).convert("L")
 
-    return summarize_metrics(records), float(np.mean(corrs))
+        im_lb, mask_lb = letterbox_pair(
+            im,
+            mask,
+            img_size,
+        )
 
+        x_orig = torch.from_numpy(
+            np.asarray(
+                im_lb,
+                dtype=np.float32,
+            ) / 255.0
+        ).permute(2, 0, 1)
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--models", nargs="+", default=["segformer", "sdgsam2"], choices=["unet", "segformer", "sdgsam2"])
-    ap.add_argument("--data-root", default="/content/data")
-    ap.add_argument("--sam2-ckpt", default="checkpoints/sam2.1_hiera_small.pt")
-    ap.add_argument("--sam2-cfg", default="configs/sam2.1/sam2.1_hiera_s.yaml")
-    ap.add_argument("--ckpt-dir", default="outputs/checkpoints")
-    ap.add_argument("--out-csv", default="outputs/metrics/diagnostic_sm_color_clean.csv")
-    args = ap.parse_args()
+        target = torch.from_numpy(
+            np.asarray(
+                mask_lb,
+                dtype=np.uint8,
+            ) > 127
+        )
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    ckpt_dir = Path(args.ckpt_dir)
-    ckpt_dir.mkdir(parents=True, exist_ok=True)
-    modes = ["raw", "color_stats", "color_fft_narrow"]
-    all_rows: List[Dict] = []
+        # ----------------------------------------------------
+        # Apply transformation
+        # ----------------------------------------------------
 
-    refs_512 = compute_biohit_refs(args.data_root, 512, low_freq_ratio=0.03)
-    refs_1024 = compute_biohit_refs(args.data_root, 1024, low_freq_ratio=0.03)
+        if mode == "color":
 
-    for mname in args.models:
-        if mname == "unet":
-            model = train_model_512("unet", args.data_root, 20, 4, device)
-            img_size, refs = 512, refs_512
-        elif mname == "segformer":
-            model = train_model_512("segformer", args.data_root, 25, 8, device)
-            img_size, refs = 512, refs_512
-        else:
-            model = train_sdgsam2(args.data_root, args.sam2_ckpt, args.sam2_cfg, 20, device)
-            img_size, refs = 1024, refs_1024
-
-        torch.save(model.state_dict(), ckpt_dir / f"diag_{mname}_biohit_seed0.pt")
-
-        for mode in modes:
-            stats, mean_corr = evaluate_mode(mname, model, args.data_root, mode, img_size, *refs, device)
-            row = {"model": mname, "mode": mode, "img_corr": round(mean_corr, 4), **stats}
-            all_rows.append(row)
-            print(
-                f"{mname:10s} | {mode:16s} | corr={mean_corr:.3f} | "
-                f"Dice={stats['dice_mean']:.4f} | p5={stats['dice_p5']:.4f} | HD95@512={stats['hd95_mean']:.2f}"
+            x = apply_color_shift(
+                x_orig.clone()
             )
 
-        del model
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
+        elif mode == "illumination":
+
+            x = apply_illumination_shift(
+                x_orig.clone()
+            )
+
+        elif mode == "frequency":
+
+            x = apply_frequency_shift(
+                x_orig.clone()
+            )
+
+        elif mode == "geometry":
+
+            x, target = apply_geometry_shift(
+                x_orig.clone(),
+                target,
+            )
+
+        elif mode == "raw":
+
+            x = x_orig.clone()
+
+        else:
+
+            raise ValueError(
+                f"Unknown mode: {mode}"
+            )
+
+        # ----------------------------------------------------
+        # Image correlation
+        # ----------------------------------------------------
+
+        a = (
+            x_orig.flatten()
+            - x_orig.mean()
+        )
+
+        b = (
+            x.flatten()
+            - x.mean()
+        )
+
+        corr = (
+            (a * b).sum()
+            / (a.norm() * b.norm() + 1e-8)
+        )
+
+        corrs.append(
+            float(corr)
+        )
+
+        # ----------------------------------------------------
+        # Inference
+        # ----------------------------------------------------
+
+        xb = x.unsqueeze(0).to(device)
+
+        with torch.amp.autocast(
+            "cuda",
+            enabled=use_amp,
+        ):
+
+            logits = get_model_logits(
+                model_name=model_name,
+                model=model,
+                xb=xb,
+                img_size=img_size,
+                mean=mean,
+                std=std,
+            )
+
+        pred = (
+            torch.sigmoid(logits.float()) > 0.5
+        ).cpu().numpy()[0, 0]
+
+        # ----------------------------------------------------
+        # Post-processing
+        # ----------------------------------------------------
+
+        if model_name == "sdgsam2":
+
+            pred = keep_largest_cc(
+                pred
+            )
+
+        tgt = target.cpu().numpy().astype(bool)
+
+        # ----------------------------------------------------
+        # Metrics
+        # ----------------------------------------------------
+
+        metrics = compute_sample_metrics(
+            pred,
+            tgt,
+        )
+
+        metrics["hd95"] *= hd_scale
+
+        records.append(
+            metrics
+        )
+
+    return (
+        summarize_metrics(records),
+        float(np.mean(corrs)),
+    )
+
+
+# ============================================================
+# 4. TRAIN AND RUN DIAGNOSTIC
+# ============================================================
+
+def main():
+
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        default=["segformer", "sdgsam2"],
+        choices=[
+            "unet",
+            "segformer",
+            "sdgsam2",
+        ],
+    )
+
+    parser.add_argument(
+        "--data-root",
+        default="/content/data",
+    )
+
+    parser.add_argument(
+        "--sam2-ckpt",
+        default="checkpoints/sam2.1_hiera_small.pt",
+    )
+
+    parser.add_argument(
+        "--sam2-cfg",
+        default="configs/sam2.1/sam2.1_hiera_s.yaml",
+    )
+
+    parser.add_argument(
+        "--ckpt-dir",
+        default="outputs/checkpoints",
+    )
+
+    parser.add_argument(
+        "--out-csv",
+        default="outputs/metrics/diagnostic_sm_controlled.csv",
+    )
+
+    args = parser.parse_args()
+
+    # --------------------------------------------------------
+    # Device
+    # --------------------------------------------------------
+
+    device = torch.device(
+        "cuda" if torch.cuda.is_available() else "cpu"
+    )
+
+    print(f"Device: {device}")
+
+    # --------------------------------------------------------
+    # Output directories
+    # --------------------------------------------------------
+
+    ckpt_dir = Path(args.ckpt_dir)
+    ckpt_dir.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
     out_path = Path(args.out_csv)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(all_rows[0].keys()))
+    out_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    # --------------------------------------------------------
+    # Diagnostic modes
+    # --------------------------------------------------------
+
+    modes = [
+        "raw",
+        "color",
+        "illumination",
+        "frequency",
+        "geometry",
+    ]
+
+    all_rows: List[Dict] = []
+
+    # --------------------------------------------------------
+    # Train each model on BioHit
+    # --------------------------------------------------------
+
+    for model_name in args.models:
+
+        print("\n" + "=" * 70)
+        print(f"Training model: {model_name}")
+        print("=" * 70)
+
+        if model_name == "unet":
+
+            model = train_model_512(
+                "unet",
+                args.data_root,
+                20,
+                4,
+                device,
+            )
+
+            img_size = 512
+
+        elif model_name == "segformer":
+
+            model = train_model_512(
+                "segformer",
+                args.data_root,
+                25,
+                8,
+                device,
+            )
+
+            img_size = 512
+
+        elif model_name == "sdgsam2":
+
+            model = train_sdgsam2(
+                args.data_root,
+                args.sam2_ckpt,
+                args.sam2_cfg,
+                20,
+                device,
+            )
+
+            img_size = 1024
+
+        else:
+
+            raise ValueError(
+                f"Unsupported model: {model_name}"
+            )
+
+        # ----------------------------------------------------
+        # Save checkpoint
+        # ----------------------------------------------------
+
+        checkpoint_path = (
+            ckpt_dir
+            / f"diag_{model_name}_biohit_seed0.pt"
+        )
+
+        torch.save(
+            model.state_dict(),
+            checkpoint_path,
+        )
+
+        print(
+            f"Saved checkpoint: {checkpoint_path}"
+        )
+
+        # ----------------------------------------------------
+        # Evaluate all diagnostic modes
+        # ----------------------------------------------------
+
+        for mode in modes:
+
+            stats, mean_corr = evaluate_mode(
+                model_name=model_name,
+                model=model,
+                data_root=args.data_root,
+                mode=mode,
+                img_size=img_size,
+                device=device,
+            )
+
+            row = {
+                "model": model_name,
+                "mode": mode,
+                "img_corr": round(
+                    mean_corr,
+                    4,
+                ),
+                **stats,
+            }
+
+            all_rows.append(row)
+
+            print(
+                f"{model_name:10s} | "
+                f"{mode:14s} | "
+                f"corr={mean_corr:.4f} | "
+                f"Dice={stats['dice_mean']:.4f} | "
+                f"std={stats['dice_std']:.4f} | "
+                f"p5={stats['dice_p5']:.4f} | "
+                f"IoU={stats['iou_mean']:.4f} | "
+                f"HD95={stats['hd95_mean']:.2f}"
+            )
+
+        # ----------------------------------------------------
+        # Cleanup
+        # ----------------------------------------------------
+
+        del model
+
+        if device.type == "cuda":
+
+            torch.cuda.empty_cache()
+
+    # --------------------------------------------------------
+    # Save CSV
+    # --------------------------------------------------------
+
+    if not all_rows:
+
+        raise RuntimeError(
+            "No evaluation results were generated."
+        )
+
+    with out_path.open(
+        "w",
+        newline="",
+        encoding="utf-8",
+    ) as f:
+
+        writer = csv.DictWriter(
+            f,
+            fieldnames=list(
+                all_rows[0].keys()
+            ),
+        )
+
         writer.writeheader()
         writer.writerows(all_rows)
-    print(f"Saved clean color diagnostic results to {out_path}")
+
+    print("\n" + "=" * 70)
+    print("DIAGNOSTIC COMPLETED")
+    print("=" * 70)
+
+    print(
+        f"Results saved to: {out_path}"
+    )
 
 
 if __name__ == "__main__":
