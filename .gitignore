@@ -42,3 +42,17 @@ checkpoints/
 outputs/logs/*
 !outputs/logs/.gitkeep
 outputs/predictions/
+
+# Exported images may contain faces (never commit)
+outputs/**/*.png
+outputs/**/*.jpg
+outputs/overlays/
+
+# Per-image results (keep on Drive)
+outputs/**/perimage*
+outputs/**/worst20*
+outputs/**/undersegmentation_per_image*
+outputs/**/postprocess_fairness_per_image*
+
+# Internal documents
+docs/*.docx
