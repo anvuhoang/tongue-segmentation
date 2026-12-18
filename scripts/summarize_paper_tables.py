@@ -44,7 +44,7 @@ def main() -> None:
         ("U-Net", ["phase1_unet_biohit.csv"], 1.0),
         ("DeepLabV3+", ["phase1_deeplabv3_biohit.csv"], 1.0),
         ("SegFormer (mit-b2)", ["phase1_segformer_biohit.csv"], 1.0),
-        ("MobileSAM", ["phase1_mobilesam_biohit.csv"], 0.5),
+        ("MobileSAM", ["phase3_mobilesam_autoprompt_biohit.csv"], 1.0),
         ("SegFormer + MixStyle", ["phase1_segformer_mixstyle_biohit.csv"], 1.0),
         ("SDGSAM2 (Ours)", ["phase2_sdg_v2_biohit.csv"], 0.5),
     ]
@@ -60,7 +60,7 @@ def main() -> None:
         ("U-Net", ["phase1_unet_sm.csv"], 1.0),
         ("DeepLabV3+", ["phase1_deeplabv3_sm.csv"], 1.0),
         ("SegFormer (mit-b2)", ["phase1_segformer_sm.csv"], 1.0),
-        ("MobileSAM", ["phase1_mobilesam_sm.csv"], 0.5),
+        ("MobileSAM", ["phase3_mobilesam_autoprompt_sm.csv"], 1.0),
         ("SegFormer + MixStyle", ["phase1_segformer_mixstyle_sm.csv"], 1.0),
         ("SDGSAM2 (Ours)", ["phase2_sdg_v2_sm.csv"], 0.5),
     ]
