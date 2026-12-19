@@ -19,8 +19,13 @@ def fft_amplitude_mix(
     images: torch.Tensor,
     alpha_max: float = 0.35,
     low_freq_ratio: float = 0.15,
+    derange: bool = False,
 ) -> torch.Tensor:
-    """Perturb low-frequency FFT amplitude across batch samples while preserving phase."""
+    """Perturb low-frequency FFT amplitude across batch samples while preserving phase.
+
+    derange=False keeps the original behaviour (random permutation; an image may be paired with itself and
+    stay unchanged). derange=True pairs every image with a different one via a random cyclic shift.
+    """
     if images.shape[0] < 2:
         return images
 
@@ -37,7 +42,11 @@ def fft_amplitude_mix(
     mask = torch.zeros((1, 1, h, w), device=images.device, dtype=amp.dtype)
     mask[:, :, cy - rh : cy + rh, cx - rw : cx + rw] = 1.0
 
-    perm = torch.randperm(b, device=images.device)
+    if derange:
+        shift = int(torch.randint(1, b, (1,)).item())
+        perm = torch.roll(torch.arange(b, device=images.device), shifts=shift)
+    else:
+        perm = torch.randperm(b, device=images.device)
     lam = torch.rand((b, 1, 1, 1), device=images.device, dtype=amp.dtype) * alpha_max
     amp_mixed = amp * (1.0 - lam * mask) + amp[perm] * (lam * mask)
 

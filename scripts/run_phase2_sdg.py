@@ -136,8 +136,13 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
         edge_weight=0.0 if args.no_boundary else args.edge_weight,
     )
 
-    train_ds = SDGTongueDataset(args.data_root, args.source, "train", img_size, letterbox=True, augment=True)
-    val_ds = SDGTongueDataset(args.data_root, args.source, "val", img_size, letterbox=True, augment=False)
+    n_max = args.max_samples
+    train_ds = SDGTongueDataset(
+        args.data_root, args.source, "train", img_size, letterbox=True, augment=True, max_samples=n_max
+    )
+    val_ds = SDGTongueDataset(
+        args.data_root, args.source, "val", img_size, letterbox=True, augment=False, max_samples=n_max
+    )
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=2, pin_memory=True)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=2, pin_memory=True)
 
@@ -146,12 +151,15 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
     use_amp = device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
+    accum = max(1, args.accum_steps)
     best_val = -1.0
     best_state = None
     for epoch in range(1, args.epochs + 1):
         model.train()
+        log_sums: Dict[str, float] = {}
+        n_iters = len(train_loader)
         pbar = tqdm(train_loader, desc=f"[sdg-{args.tag}|seed={seed}] ep {epoch}/{args.epochs}", leave=False)
-        for batch in pbar:
+        for it, batch in enumerate(pbar):
             images = batch["image"].to(device)
             targets = batch["mask"].to(device)
             gt_boxes_norm = batch["bbox"].to(device) / float(img_size)
@@ -178,18 +186,31 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
                             cons_weight=args.cons_weight,
                         )
                     loss = loss + spec["total"]
-                elif not args.no_auto_prompt:
+                else:
+                    loss = seg_criterion(out["logits"], targets)
+
+                if not args.spectral and not args.no_auto_prompt:
                     box_loss = F.smooth_l1_loss(out["pred_boxes_norm"], gt_boxes_norm)
                     coarse_loss = F.binary_cross_entropy_with_logits(out["coarse_logits"], targets)
                     loss = loss + args.box_weight * box_loss + 0.5 * coarse_loss
 
-            optimizer.zero_grad()
-            scaler.scale(loss).backward()
-            scaler.step(optimizer)
-            scaler.update()
+            # accum == 1 reproduces the original zero_grad -> backward -> step order exactly.
+            if it % accum == 0:
+                optimizer.zero_grad()
+            scaler.scale(loss / accum).backward()
+            if (it + 1) % accum == 0 or (it + 1) == n_iters:
+                scaler.step(optimizer)
+                scaler.update()
             pbar.set_postfix(loss=f"{loss.item():.4f}")
 
+            log_sums["loss"] = log_sums.get("loss", 0.0) + loss.item()
+            if args.spectral:
+                for key in ("coef", "region", "box", "cons", "center"):
+                    log_sums[key] = log_sums.get(key, 0.0) + float(spec[key])
+
         val_stats = evaluate_prompt_free(model, val_loader, device, fast_val=True)
+        log_txt = " ".join(f"{k}={v / max(1, n_iters):.4f}" for k, v in log_sums.items())
+        print(f"[{args.tag}|seed={seed}] epoch {epoch}/{args.epochs} | {log_txt} | val_dice={val_stats['dice_mean']:.4f}")
         if val_stats["dice_mean"] > best_val:
             best_val = val_stats["dice_mean"]
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
@@ -199,7 +220,9 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
 
     results = []
     for tgt in args.targets:
-        test_ds = SDGTongueDataset(args.data_root, tgt, "test", img_size, letterbox=True, augment=False)
+        test_ds = SDGTongueDataset(
+            args.data_root, tgt, "test", img_size, letterbox=True, augment=False, max_samples=n_max
+        )
         test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False, num_workers=2, pin_memory=True)
         stats = evaluate_prompt_free(model, test_loader, device, keep_lcc=not args.no_lcc)
         row = {"model": f"sdg_sam2_{args.tag}", "source": args.source, "target": tgt, "seed": seed, **stats}
@@ -229,6 +252,10 @@ def main() -> None:
     ap.add_argument("--no-auto-prompt", action="store_true")
     ap.add_argument("--no-boundary", action="store_true")
     ap.add_argument("--no-lcc", action="store_true")
+    ap.add_argument("--accum-steps", type=int, default=1,
+                    help="gradient accumulation; use --batch-size 2 --accum-steps 2 if batch 4 runs out of memory")
+    ap.add_argument("--max-samples", type=int, default=None,
+                    help="smoke test only: cap train/val/test images per split (never for reported results)")
     # Spectral Shape Prompting (off by default; the flags below only matter with --spectral)
     ap.add_argument("--spectral", action="store_true", help="use SpectralSDGSAM2 (contour-spectrum prompting)")
     ap.add_argument("--no-spec-consistency", action="store_true", help="ablation: single FFT view, no invariance loss")

@@ -339,11 +339,12 @@ class SpectralSDGSAM2(nn.Module):
         b, _, h, w = images.shape
         n_views = 1
         if self.training and self.use_freq:
+            # derange=True: every image gets another image's style (no silent identity pairs).
             if self.dual_view:
-                images = torch.cat([images, fft_amplitude_mix(images)], dim=0)
+                images = torch.cat([images, fft_amplitude_mix(images, derange=True)], dim=0)
                 n_views = 2
             else:
-                images = fft_amplitude_mix(images)
+                images = fft_amplitude_mix(images, derange=True)
         bb = images.shape[0]
 
         image_embed, high_res_feats = self._encode(images)
