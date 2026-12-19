@@ -29,6 +29,7 @@ from src.data.sdg_dataset import SDGTongueDataset
 from src.evaluation.metrics import compute_sample_metrics, summarize_metrics
 from src.losses.boundary_loss import BoundaryAwareLoss
 from src.models.sdg_sam2 import SDGSAM2
+from src.models.spectral_shape import SpectralSDGSAM2, spectral_losses
 from src.utils.repro import seed_everything
 
 
@@ -106,12 +107,29 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
     img_size = 1024
 
     sam2_lora = build_sam2_lora(args.sam2_ckpt, args.sam2_cfg, args.lora_rank, device)
-    model = SDGSAM2(
-        sam2_lora,
-        use_freq=not args.no_freq,
-        use_auto_prompt=not args.no_auto_prompt,
-        use_boundary=not args.no_boundary,
-    ).to(device)
+    if args.spectral:
+        model = SpectralSDGSAM2(
+            sam2_lora,
+            use_freq=not args.no_freq,
+            use_boundary=not args.no_boundary,
+            dual_view=not args.no_spec_consistency,
+            use_mask_prompt=not args.no_mask_prompt,
+            use_contour_refine=not args.no_contour_refine,
+            k=args.spec_k,
+            k_low=args.spec_k_low,
+            n_angles=args.spec_angles,
+        ).to(device)
+        if not args.no_mask_prompt:
+            # Let SAM2 learn to read the contour-derived dense prompt (small conv stack).
+            for p in sam2_lora.sam_prompt_encoder.mask_downscaling.parameters():
+                p.requires_grad = True
+    else:
+        model = SDGSAM2(
+            sam2_lora,
+            use_freq=not args.no_freq,
+            use_auto_prompt=not args.no_auto_prompt,
+            use_boundary=not args.no_boundary,
+        ).to(device)
 
     seg_criterion = BoundaryAwareLoss(
         rim_weight=0.0 if args.no_boundary else args.rim_weight,
@@ -140,9 +158,27 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
 
             with torch.amp.autocast("cuda", enabled=use_amp):
                 out = model(images)
-                loss = seg_criterion(out["logits"], targets)
-
-                if not args.no_auto_prompt:
+                if args.spectral:
+                    n_views = int(out["n_views"])
+                    tgt_v = targets.repeat(n_views, 1, 1, 1)
+                    box_v = gt_boxes_norm.repeat(n_views, 1)
+                    loss = seg_criterion(out["logits"], tgt_v)
+                    loss = loss + 0.5 * F.binary_cross_entropy_with_logits(out["coarse_logits"], tgt_v)
+                    with torch.amp.autocast("cuda", enabled=False):
+                        spec = spectral_losses(
+                            out,
+                            tgt_v,
+                            box_v,
+                            n_angles=args.spec_angles,
+                            k=args.spec_k,
+                            k_low=args.spec_k_low,
+                            coef_weight=args.coef_weight,
+                            region_weight=args.region_weight,
+                            box_weight=args.box_weight,
+                            cons_weight=args.cons_weight,
+                        )
+                    loss = loss + spec["total"]
+                elif not args.no_auto_prompt:
                     box_loss = F.smooth_l1_loss(out["pred_boxes_norm"], gt_boxes_norm)
                     coarse_loss = F.binary_cross_entropy_with_logits(out["coarse_logits"], targets)
                     loss = loss + args.box_weight * box_loss + 0.5 * coarse_loss
@@ -193,11 +229,24 @@ def main() -> None:
     ap.add_argument("--no-auto-prompt", action="store_true")
     ap.add_argument("--no-boundary", action="store_true")
     ap.add_argument("--no-lcc", action="store_true")
+    # Spectral Shape Prompting (off by default; the flags below only matter with --spectral)
+    ap.add_argument("--spectral", action="store_true", help="use SpectralSDGSAM2 (contour-spectrum prompting)")
+    ap.add_argument("--no-spec-consistency", action="store_true", help="ablation: single FFT view, no invariance loss")
+    ap.add_argument("--no-mask-prompt", action="store_true", help="ablation: box prompt only")
+    ap.add_argument("--no-contour-refine", action="store_true", help="ablation: low-order contour only")
+    ap.add_argument("--spec-k", type=int, default=16)
+    ap.add_argument("--spec-k-low", type=int, default=4)
+    ap.add_argument("--spec-angles", type=int, default=64)
+    ap.add_argument("--coef-weight", type=float, default=5.0)
+    ap.add_argument("--region-weight", type=float, default=1.0)
+    ap.add_argument("--cons-weight", type=float, default=1.0)
     ap.add_argument("--tag", default="full")
     ap.add_argument("--sam2-ckpt", default="checkpoints/sam2.1_hiera_small.pt")
     ap.add_argument("--sam2-cfg", default="configs/sam2.1/sam2.1_hiera_s.yaml")
     ap.add_argument("--out-csv", default=None)
     args = ap.parse_args()
+    if args.spectral and args.tag == "full":
+        args.tag = "spectral"  # never overwrite the original full-model CSV by accident
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     all_rows: List[Dict] = []

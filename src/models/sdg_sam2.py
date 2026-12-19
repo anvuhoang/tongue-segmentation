@@ -8,7 +8,7 @@ Components:
   3. BoundaryRefinementHead: Fuses SAM2 decoder logits with high-res FPN features and
      low-level image edge cues to reduce HD95 boundary error.
 """
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -102,9 +102,10 @@ class AutoPromptHead(nn.Module):
 class BoundaryRefinementHead(nn.Module):
     """Residual boundary refiner fusing decoder logits, high-res FPN feat, and Sobel edges at 256x256."""
 
-    def __init__(self, high_res_channels: int = 32) -> None:
+    def __init__(self, high_res_channels: int = 32, extra_channels: int = 0) -> None:
         super().__init__()
-        in_ch = 1 + high_res_channels + 1
+        self.extra_channels = extra_channels
+        in_ch = 1 + high_res_channels + 1 + extra_channels
         self.net = nn.Sequential(
             nn.Conv2d(in_ch, 32, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(32),
@@ -120,11 +121,18 @@ class BoundaryRefinementHead(nn.Module):
         logits: torch.Tensor,
         high_res_feat: torch.Tensor,
         edge_map: torch.Tensor,
+        extra: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         target_hw = high_res_feat.shape[-2:]
         logits_lr = F.interpolate(logits, size=target_hw, mode="bilinear", align_corners=False)
         edge_lr = F.interpolate(edge_map, size=target_hw, mode="bilinear", align_corners=False)
-        delta_lr = self.net(torch.cat([logits_lr, high_res_feat, edge_lr], dim=1))
+        inputs = [logits_lr, high_res_feat, edge_lr]
+        if self.extra_channels > 0:
+            if extra is None:
+                raise ValueError("BoundaryRefinementHead built with extra_channels needs `extra`")
+            extra_lr = F.interpolate(extra, size=target_hw, mode="bilinear", align_corners=False)
+            inputs.append(extra_lr.to(logits_lr.dtype))
+        delta_lr = self.net(torch.cat(inputs, dim=1))
         delta_hr = F.interpolate(delta_lr, size=logits.shape[-2:], mode="bilinear", align_corners=False)
         return logits + delta_hr
 
