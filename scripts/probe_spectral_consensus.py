@@ -22,6 +22,10 @@ run_domain_shift_diagnostic.py; read only). For every test image:
        shape16_gt     GT contour (needs labels; ceiling of the contour code itself)
        shape16_self   clean-view pass-1 contour, no consensus
        shape16_final  contour measured on the final SDGSAM2 mask (after boundary head)
+     test-time shape vote (no re-prompting; every candidate is a real SDGSAM2 output):
+       tta_mean       mean probability of the full SDGSAM2 output over clean + V style views
+       medoid         the view whose final-mask contour is closest to the per-coefficient median
+       medoid_aXX/tXX medoid only where uncertainty is high (absolute / per-dataset percentile), else base
 
 The mask prompt path of SAM2 was never fine-tuned in this checkpoint (pretrained weights only), so pass 2 here
 is a lower bound for the trained version C.
@@ -62,7 +66,8 @@ from src.models.spectral_shape import (
     truncate_coeffs,
 )
 
-VARIANTS = ["base", "p1", "shape4", "shape16", "shape16_self", "shape16_final", "shape16_gt", "p2_self", "p2_cons"]
+VARIANTS = ["base", "p1", "shape4", "shape16", "shape16_self", "shape16_final", "shape16_gt", "p2_self", "p2_cons",
+            "tta_mean", "medoid"]
 
 
 class Probe:
@@ -114,11 +119,15 @@ def run_image(probe: Probe, x: torch.Tensor, refs: torch.Tensor, lam: float, gt:
     embed, hr, boxes, low1 = probe.pass1(x)
     c0, k0 = probe.spectrum(low1)
     centers, coeffs = [c0], [k0]
+    base_logits = probe.finish(low1, hr, x)
+    finals = [torch.sigmoid(base_logits.float())]  # full SDGSAM2 output of every view (clean first)
     for v in amplitude_swap(x[0].cpu(), refs, lam):
-        _, _, _, low_v = probe.pass1(v[None].to(x.device))
+        xv = v[None].to(x.device)
+        _, hr_v, _, low_v = probe.pass1(xv)
         cv, kv = probe.spectrum(low_v)
         centers.append(cv)
         coeffs.append(kv)
+        finals.append(torch.sigmoid(probe.finish(low_v, hr_v, xv).float()))
     ct, kt = torch.stack(centers), torch.stack(coeffs)  # [V+1, 1, ...]
     cc, kc = ct.median(dim=0).values, kt.median(dim=0).values
 
@@ -128,7 +137,7 @@ def run_image(probe: Probe, x: torch.Tensor, refs: torch.Tensor, lam: float, gt:
     unc = float(((r.std(dim=0, correction=0).mean(dim=-1) + shift) / kc[:, 0].clamp(min=1e-3))[0])
 
     preds = {
-        "base": probe.finish(low1, hr, x),
+        "base": base_logits,
         "p2_self": probe.pass2(embed, hr, boxes, x, c0, k0),
         "p2_cons": probe.pass2(embed, hr, boxes, x, cc, kc),
     }
@@ -145,7 +154,19 @@ def run_image(probe: Probe, x: torch.Tensor, refs: torch.Tensor, lam: float, gt:
     g = F.interpolate(gt.float().to(x.device)[None, None], size=(low_res, low_res), mode="area")
     cg, kg = probe.spectrum(torch.logit(g.clamp(1e-4, 1 - 1e-4)))
     masks["shape16_gt"] = raster(cg, kg, size)
-    return {"masks": masks, "uncertainty": unc}
+
+    # Test-time shape vote: no re-prompting, pick the view whose FINAL mask contour is closest to the median.
+    fin = torch.cat(finals)  # [V+1, 1, S, S]
+    masks["tta_mean"] = (fin.mean(dim=0) > 0.5)[0].cpu().numpy()
+    small = F.interpolate(fin, size=(low_res, low_res), mode="area")
+    cv_all, kv_all = probe.spectrum(torch.logit(small.clamp(1e-4, 1 - 1e-4)))  # [V+1, 2], [V+1, 2K+1]
+    c_med, k_med = cv_all.median(dim=0).values, kv_all.median(dim=0).values
+    r_all = coeffs_to_radius(kv_all, theta)  # [V+1, N]
+    r_med = coeffs_to_radius(k_med[None], theta)
+    dist = (r_all - r_med).abs().mean(dim=-1) + (cv_all - c_med[None]).norm(dim=-1)
+    pick = int(dist.argmin())
+    masks["medoid"] = (fin[pick, 0] > 0.5).cpu().numpy()
+    return {"masks": masks, "uncertainty": unc, "medoid_view": pick}
 
 
 def summarise(df: pd.DataFrame, gates: List[str]) -> pd.DataFrame:
@@ -207,7 +228,8 @@ def main() -> None:
             refs = refs_all[rng.choice(len(refs_all), size=args.views, replace=False)]
             with torch.amp.autocast("cuda", enabled=device.type == "cuda"):
                 res = run_image(probe, item["image"][None].to(device), refs, args.lam, item["mask"][0])
-            row = {"dataset": dataset, "stem": ds.samples[i][0].stem, "uncertainty": res["uncertainty"]}
+            row = {"dataset": dataset, "stem": ds.samples[i][0].stem, "uncertainty": res["uncertainty"],
+                   "medoid_view": res["medoid_view"]}
             for name, m in res["masks"].items():
                 met = compute_sample_metrics(keep_largest_cc(m), gt)
                 row[f"dice_{name}"] = met["dice"]
@@ -220,10 +242,10 @@ def main() -> None:
     ref_unc = src if len(src) else df["uncertainty"]
     gates = []
 
-    def add_gate(name: str, thr) -> None:
+    def add_gate(name: str, thr, target: str = "p2_cons") -> None:
         use = df["uncertainty"] > thr
         for m in ("dice", "hd95"):
-            df[f"{m}_{name}"] = np.where(use, df[f"{m}_p2_cons"], df[f"{m}_base"])
+            df[f"{m}_{name}"] = np.where(use, df[f"{m}_{target}"], df[f"{m}_base"])
         df[f"used_{name}"] = use
         gates.append(name)
 
@@ -233,6 +255,11 @@ def main() -> None:
         add_gate(f"gate_a{int(round(a * 100)):02d}", a)
     for q in args.gate_target_quantiles:
         add_gate(f"gate_t{int(q)}", df.groupby("dataset")["uncertainty"].transform(lambda u: np.percentile(u, q)))
+    for a in args.gate_abs:
+        add_gate(f"medoid_a{int(round(a * 100)):02d}", a, "medoid")
+    for q in args.gate_target_quantiles:
+        add_gate(f"medoid_t{int(q)}", df.groupby("dataset")["uncertainty"].transform(lambda u: np.percentile(u, q)),
+                 "medoid")
 
     df.to_csv(out_dir / "spectral_consensus_per_image.csv", index=False)
     summ = summarise(df, gates)
@@ -254,7 +281,9 @@ def main() -> None:
         "  AUROC for failures >~0.75            -> uncertainty finds bad images (gating / paper section).\n"
         "  shape4/shape16 close to base         -> the measured contour itself is a faithful shape code.\n"
         "  shape16_gt ~ GT, shape16_final ~ base -> contour code is fine; loss comes from pass 1 / consensus.\n"
-        "  shape16_self vs shape16              -> cost (or gain) of the style consensus itself."
+        "  shape16_self vs shape16              -> cost (or gain) of the style consensus itself.\n"
+        "  medoid > base and > tta_mean (p5 sm) -> test-time shape vote works: no retraining needed.\n"
+        "  medoid_aXX / medoid_tXX              -> same vote, only on high-uncertainty images."
     )
 
 
