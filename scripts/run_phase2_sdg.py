@@ -29,6 +29,7 @@ from src.data.sdg_dataset import SDGTongueDataset
 from src.evaluation.metrics import compute_sample_metrics, summarize_metrics
 from src.losses.boundary_loss import BoundaryAwareLoss
 from src.models.sdg_sam2 import SDGSAM2
+from src.models.spectral_consensus import ConsensusSDGSAM2, consensus_losses
 from src.models.spectral_shape import SpectralAuxSDGSAM2, SpectralSDGSAM2, spectral_losses
 from src.utils.repro import seed_everything
 
@@ -107,7 +108,24 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
     img_size = 1024
 
     sam2_lora = build_sam2_lora(args.sam2_ckpt, args.sam2_cfg, args.lora_rank, device)
-    if args.spectral_aux:
+    if args.spectral_consensus:
+        model = ConsensusSDGSAM2(
+            sam2_lora,
+            use_freq=not args.no_freq,
+            use_boundary=not args.no_boundary,
+            dual_view=not args.no_spec_consistency,
+            k=args.spec_k,
+            k_low=args.spec_k_low,
+            n_angles=args.spec_angles,
+            img_size=img_size,
+            test_views=args.test_views,
+            prompt_drop=args.prompt_drop,
+            prompt_noise=(0.0, 0.0, 0.0) if args.no_prompt_noise else (0.03, 0.10, 0.02),
+        ).to(device)
+        # Pass 2 reads the contour as a dense mask prompt: let SAM2 learn that input.
+        for p in sam2_lora.sam_prompt_encoder.mask_downscaling.parameters():
+            p.requires_grad = True
+    elif args.spectral_aux:
         model = SpectralAuxSDGSAM2(
             sam2_lora,
             use_freq=not args.no_freq,
@@ -175,7 +193,21 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
 
             with torch.amp.autocast("cuda", enabled=use_amp):
                 out = model(images)
-                if args.spectral or args.spectral_aux:
+                if args.spectral_consensus:
+                    n_views = int(out["n_views"])
+                    tgt_v = targets.repeat(n_views, 1, 1, 1)
+                    box_v = gt_boxes_norm.repeat(n_views, 1)
+                    loss = seg_criterion(out["logits"], tgt_v)
+                    loss = loss + args.pass1_weight * seg_criterion(out["logits1"], tgt_v)
+                    loss = loss + args.box_weight * F.smooth_l1_loss(out["pred_boxes_norm"], box_v)
+                    loss = loss + 0.5 * F.binary_cross_entropy_with_logits(out["coarse_logits"], tgt_v)
+                    with torch.amp.autocast("cuda", enabled=False):
+                        spec = consensus_losses(
+                            out, k=args.spec_k, k_low=args.spec_k_low,
+                            coef_weight=args.coef_weight, cons_weight=args.cons_weight,
+                        )
+                    loss = loss + spec["total"]
+                elif args.spectral or args.spectral_aux:
                     n_views = int(out["n_views"])
                     tgt_v = targets.repeat(n_views, 1, 1, 1)
                     box_v = gt_boxes_norm.repeat(n_views, 1)
@@ -199,7 +231,7 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
                 else:
                     loss = seg_criterion(out["logits"], targets)
 
-                if not (args.spectral or args.spectral_aux) and not args.no_auto_prompt:
+                if not (args.spectral or args.spectral_aux or args.spectral_consensus) and not args.no_auto_prompt:
                     box_loss = F.smooth_l1_loss(out["pred_boxes_norm"], gt_boxes_norm)
                     coarse_loss = F.binary_cross_entropy_with_logits(out["coarse_logits"], targets)
                     loss = loss + args.box_weight * box_loss + 0.5 * coarse_loss
@@ -214,10 +246,15 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
             pbar.set_postfix(loss=f"{loss.item():.4f}")
 
             log_sums["loss"] = log_sums.get("loss", 0.0) + loss.item()
-            if args.spectral or args.spectral_aux:
+            if args.spectral_consensus:
+                for key in ("cons1", "cons2"):
+                    log_sums[key] = log_sums.get(key, 0.0) + float(spec[key])
+            elif args.spectral or args.spectral_aux:
                 for key in ("coef", "region", "box", "cons", "center"):
                     log_sums[key] = log_sums.get(key, 0.0) + float(spec[key])
 
+        if args.spectral_consensus:
+            model.test_views = args.val_views
         val_stats = evaluate_prompt_free(model, val_loader, device, fast_val=True)
         log_txt = " ".join(f"{k}={v / max(1, n_iters):.4f}" for k, v in log_sums.items())
         print(f"[{args.tag}|seed={seed}] epoch {epoch}/{args.epochs} | {log_txt} | val_dice={val_stats['dice_mean']:.4f}")
@@ -227,6 +264,12 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
 
     if best_state is not None:
         model.load_state_dict({k: v.to(device) for k, v in best_state.items()})
+        if args.save_ckpt_dir:
+            ckpt_dir = Path(args.save_ckpt_dir)
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            torch.save(best_state, ckpt_dir / f"{args.tag}_{args.source}_seed{seed}.pt")
+    if args.spectral_consensus:
+        model.test_views = args.test_views
 
     results = []
     for tgt in args.targets:
@@ -270,6 +313,15 @@ def main() -> None:
     ap.add_argument("--spectral", action="store_true", help="use SpectralSDGSAM2 (contour-spectrum prompting)")
     ap.add_argument("--spectral-aux", action="store_true",
                     help="version B: SDGSAM2 prompts unchanged, contour spectrum only as an auxiliary (SDF + losses)")
+    ap.add_argument("--spectral-consensus", action="store_true",
+                    help="version C: box pass, contour spectrum measured on SAM2 masks across style views, "
+                         "median consensus re-prompts a second SAM2 pass")
+    ap.add_argument("--test-views", type=int, default=8, help="version C: style views at test time (0 = clean only)")
+    ap.add_argument("--val-views", type=int, default=2, help="version C: style views for per-epoch validation")
+    ap.add_argument("--pass1-weight", type=float, default=0.5, help="version C: segmentation loss weight on pass 1")
+    ap.add_argument("--prompt-drop", type=float, default=0.1, help="version C: chance to drop the mask prompt in training")
+    ap.add_argument("--no-prompt-noise", action="store_true", help="version C ablation: no prompt corruption")
+    ap.add_argument("--save-ckpt-dir", default=None, help="save the best state of every seed here")
     ap.add_argument("--no-spec-consistency", action="store_true", help="ablation: single FFT view, no invariance loss")
     ap.add_argument("--no-mask-prompt", action="store_true", help="ablation: box prompt only")
     ap.add_argument("--no-contour-refine", action="store_true", help="ablation: low-order contour only")
@@ -284,12 +336,14 @@ def main() -> None:
     ap.add_argument("--sam2-cfg", default="configs/sam2.1/sam2.1_hiera_s.yaml")
     ap.add_argument("--out-csv", default=None)
     args = ap.parse_args()
-    if args.spectral and args.spectral_aux:
-        ap.error("--spectral and --spectral-aux are mutually exclusive")
+    if sum([args.spectral, args.spectral_aux, args.spectral_consensus]) > 1:
+        ap.error("--spectral, --spectral-aux and --spectral-consensus are mutually exclusive")
     if args.spectral and args.tag == "full":
         args.tag = "spectral"  # never overwrite the original full-model CSV by accident
     if args.spectral_aux and args.tag == "full":
         args.tag = "spectral_aux"
+    if args.spectral_consensus and args.tag == "full":
+        args.tag = "consensus"
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     all_rows: List[Dict] = []
