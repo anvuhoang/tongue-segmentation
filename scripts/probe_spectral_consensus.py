@@ -14,6 +14,14 @@ run_domain_shift_diagnostic.py; read only). For every test image:
        p2_self   pass 2: box + clean-view contour (no consensus) as mask prompt, + boundary head
        p2_cons   pass 2: box + consensus contour as mask prompt, + boundary head
        gate_qXX  p2_cons only where uncertainty > the XX-th percentile of BioHit-test uncertainty, else base
+                 (BioHit uncertainties are tiny, so this gate fires on almost every target image)
+       gate_aXX  same with an absolute threshold XX/100 (label-free, fixed before seeing target data)
+       gate_tXX  same with the XX-th percentile of the SAME dataset's uncertainty (transductive, label-free)
+     diagnostics (where does shape16 lose Dice?):
+       p1        pass-1 mask without boundary head
+       shape16_gt     GT contour (needs labels; ceiling of the contour code itself)
+       shape16_self   clean-view pass-1 contour, no consensus
+       shape16_final  contour measured on the final SDGSAM2 mask (after boundary head)
 
 The mask prompt path of SAM2 was never fine-tuned in this checkpoint (pretrained weights only), so pass 2 here
 is a lower bound for the trained version C.
@@ -54,7 +62,7 @@ from src.models.spectral_shape import (
     truncate_coeffs,
 )
 
-VARIANTS = ["base", "shape4", "shape16", "p2_self", "p2_cons"]
+VARIANTS = ["base", "p1", "shape4", "shape16", "shape16_self", "shape16_final", "shape16_gt", "p2_self", "p2_cons"]
 
 
 class Probe:
@@ -100,7 +108,7 @@ def raster(center: torch.Tensor, coeffs: torch.Tensor, size: int) -> np.ndarray:
 
 
 @torch.no_grad()
-def run_image(probe: Probe, x: torch.Tensor, refs: torch.Tensor, lam: float) -> Dict:
+def run_image(probe: Probe, x: torch.Tensor, refs: torch.Tensor, lam: float, gt: torch.Tensor) -> Dict:
     """x [1,3,S,S] on device; refs [V,3,S,S] on CPU."""
     size = x.shape[-1]
     embed, hr, boxes, low1 = probe.pass1(x)
@@ -127,6 +135,16 @@ def run_image(probe: Probe, x: torch.Tensor, refs: torch.Tensor, lam: float) -> 
     masks = {k: (torch.sigmoid(v.float()) > 0.5)[0, 0].cpu().numpy() for k, v in preds.items()}
     masks["shape4"] = raster(cc, truncate_coeffs(kc, probe.k_low), size)
     masks["shape16"] = raster(cc, kc, size)
+    masks["shape16_self"] = raster(c0, k0, size)
+    p1 = F.interpolate(low1.float(), size=x.shape[-2:], mode="bilinear", align_corners=False)
+    masks["p1"] = (p1 > 0)[0, 0].cpu().numpy()
+    low_res = low1.shape[-1]
+    final = F.interpolate(torch.sigmoid(preds["base"].float()), size=(low_res, low_res), mode="area")
+    cf, kf = probe.spectrum(torch.logit(final.clamp(1e-4, 1 - 1e-4)))
+    masks["shape16_final"] = raster(cf, kf, size)
+    g = F.interpolate(gt.float().to(x.device)[None, None], size=(low_res, low_res), mode="area")
+    cg, kg = probe.spectrum(torch.logit(g.clamp(1e-4, 1 - 1e-4)))
+    masks["shape16_gt"] = raster(cg, kg, size)
     return {"masks": masks, "uncertainty": unc}
 
 
@@ -138,6 +156,8 @@ def summarise(df: pd.DataFrame, gates: List[str]) -> pd.DataFrame:
         row = {"dataset": d, "n": len(g), "n_fail_base(<0.9)": int(fail.sum()),
                "spearman_unc_vs_err": rho, "spearman_p": p,
                "auroc_unc_fail": auroc(g["uncertainty"].to_numpy(), fail)}
+        for v in gates:
+            row[f"frac_used_{v}"] = g[f"used_{v}"].mean()
         for v in VARIANTS + gates:
             row[f"dice_{v}"] = g[f"dice_{v}"].mean()
             row[f"p5_{v}"] = np.percentile(g[f"dice_{v}"], 5)
@@ -160,6 +180,8 @@ def main() -> None:
     ap.add_argument("--k-low", type=int, default=4)
     ap.add_argument("--angles", type=int, default=64)
     ap.add_argument("--gate-quantiles", nargs="+", type=float, default=[50, 75, 90])
+    ap.add_argument("--gate-abs", nargs="+", type=float, default=[0.02, 0.05, 0.1])
+    ap.add_argument("--gate-target-quantiles", nargs="+", type=float, default=[75, 90])
     ap.add_argument("--max-images", type=int, default=None, help="smoke test only")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--sam2-ckpt", default="checkpoints/sam2.1_hiera_small.pt")
@@ -184,7 +206,7 @@ def main() -> None:
             gt = item["mask"][0].numpy() > 0.5
             refs = refs_all[rng.choice(len(refs_all), size=args.views, replace=False)]
             with torch.amp.autocast("cuda", enabled=device.type == "cuda"):
-                res = run_image(probe, item["image"][None].to(device), refs, args.lam)
+                res = run_image(probe, item["image"][None].to(device), refs, args.lam, item["mask"][0])
             row = {"dataset": dataset, "stem": ds.samples[i][0].stem, "uncertainty": res["uncertainty"]}
             for name, m in res["masks"].items():
                 met = compute_sample_metrics(keep_largest_cc(m), gt)
@@ -197,14 +219,20 @@ def main() -> None:
     src = df[df["dataset"] == "biohit"]["uncertainty"]
     ref_unc = src if len(src) else df["uncertainty"]
     gates = []
-    for q in args.gate_quantiles:
-        thr = float(np.percentile(ref_unc, q))
-        name = f"gate_q{int(q)}"
+
+    def add_gate(name: str, thr) -> None:
         use = df["uncertainty"] > thr
         for m in ("dice", "hd95"):
             df[f"{m}_{name}"] = np.where(use, df[f"{m}_p2_cons"], df[f"{m}_base"])
         df[f"used_{name}"] = use
         gates.append(name)
+
+    for q in args.gate_quantiles:
+        add_gate(f"gate_q{int(q)}", float(np.percentile(ref_unc, q)))
+    for a in args.gate_abs:
+        add_gate(f"gate_a{int(round(a * 100)):02d}", a)
+    for q in args.gate_target_quantiles:
+        add_gate(f"gate_t{int(q)}", df.groupby("dataset")["uncertainty"].transform(lambda u: np.percentile(u, q)))
 
     df.to_csv(out_dir / "spectral_consensus_per_image.csv", index=False)
     summ = summarise(df, gates)
@@ -217,13 +245,16 @@ def main() -> None:
         print(f"uncertainty vs error: spearman={r['spearman_unc_vs_err']:.3f} (p={r['spearman_p']:.2g}), "
               f"AUROC for failures={r['auroc_unc_fail']:.3f}")
         for v in VARIANTS + gates:
-            print(f"  {v:10s} Dice={r[f'dice_{v}']:.4f}  p5={r[f'p5_{v}']:.4f}  HD95={r[f'hd95_{v}']:.2f}")
+            used = f"  used={g.iloc[0].get('frac_used_' + v, float('nan')):.2f}" if v in gates else ""
+            print(f"  {v:14s} Dice={r[f'dice_{v}']:.4f}  p5={r[f'p5_{v}']:.4f}  HD95={r[f'hd95_{v}']:.2f}{used}")
     print(
         "\nHow to read:\n"
         "  p2_cons > base (esp. p5 on sm)       -> consensus re-prompting helps even untrained: build version C.\n"
         "  p2_cons > p2_self                    -> the gain comes from the style consensus, not just re-prompting.\n"
         "  AUROC for failures >~0.75            -> uncertainty finds bad images (gating / paper section).\n"
-        "  shape4/shape16 close to base         -> the measured contour itself is a faithful shape code."
+        "  shape4/shape16 close to base         -> the measured contour itself is a faithful shape code.\n"
+        "  shape16_gt ~ GT, shape16_final ~ base -> contour code is fine; loss comes from pass 1 / consensus.\n"
+        "  shape16_self vs shape16              -> cost (or gain) of the style consensus itself."
     )
 
 
