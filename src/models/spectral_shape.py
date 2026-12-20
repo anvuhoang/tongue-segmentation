@@ -27,6 +27,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from src.models.sdg_sam2 import (
+    AutoPromptHead,
     BoundaryRefinementHead,
     _image_edge_map,
     fft_amplitude_mix,
@@ -420,16 +421,22 @@ def spectral_losses(
     region_weight: float = 1.0,
     box_weight: float = 2.0,
     cons_weight: float = 1.0,
+    measure_at_gt_center: bool = False,
 ) -> Dict[str, torch.Tensor]:
-    """Shape-space losses. `targets` / `gt_boxes_norm` must already be repeated to all views."""
+    """Shape-space losses. `targets` / `gt_boxes_norm` must already be repeated to all views.
+
+    measure_at_gt_center=False (original Spectral path): the GT spectrum is measured around the predicted
+    center, so the target moves with the prediction. True (aux path): it is measured around the GT mask
+    centroid, a fixed target; the center itself is supervised by l_center.
+    """
     center = out["center"]
     coeffs_low = out["coeffs_low"]
     coeffs_full = out["coeffs_full"]
 
     with torch.no_grad():
         gt_center = mask_centroid(targets)
-        # GT spectrum measured around the *predicted* center so coefficients are comparable.
-        gt_r = mask_polar_radius(targets, center.detach(), n_angles)
+        ref_center = gt_center if measure_at_gt_center else center.detach()
+        gt_r = mask_polar_radius(targets, ref_center, n_angles)
         gt_full = radius_to_coeffs(gt_r, k)
         gt_low = truncate_coeffs(gt_full, k_low)
         size = out["shape_full_probs"].shape[-1]
@@ -461,3 +468,150 @@ def spectral_losses(
         "box": l_box.detach(),
         "cons": l_cons.detach(),
     }
+
+
+# --------------------------------------------------------------------------------------
+# Version B: contour spectrum as an auxiliary signal on top of the unchanged SDGSAM2 path
+# --------------------------------------------------------------------------------------
+class ContourHead(nn.Module):
+    """Predicts contour center + full-order spectrum from the SAM2 image embedding.
+
+    Stronger than ShapeHead: a small conv trunk at 32x32, pooled two ways (tongue-attended with the
+    AutoPromptHead coarse prior, and global average) before the MLP.
+    """
+
+    def __init__(self, in_channels: int = 256, k: int = 16, hidden: int = 128) -> None:
+        super().__init__()
+        self.k = k
+        self.trunk = nn.Sequential(
+            nn.Conv2d(in_channels, hidden, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(hidden),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hidden, hidden, kernel_size=3, stride=2, padding=1, bias=False),
+            nn.BatchNorm2d(hidden),
+            nn.ReLU(inplace=True),
+        )
+        self.mlp = nn.Sequential(
+            nn.Linear(2 * hidden, 256),
+            nn.ReLU(inplace=True),
+            nn.Linear(256, 2 + n_coeffs(k)),
+        )
+        last = self.mlp[-1]
+        nn.init.zeros_(last.weight)
+        nn.init.zeros_(last.bias)
+        with torch.no_grad():
+            last.bias[2] = math.log(math.exp(0.25) - 1.0)  # start as a centered disc of radius 0.25
+
+    def forward(self, image_embed: torch.Tensor, coarse_logits: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        f = self.trunk(image_embed)
+        attn = torch.sigmoid(F.interpolate(coarse_logits.detach().float(), size=f.shape[-2:], mode="bilinear",
+                                           align_corners=False)).to(f.dtype)
+        attn = attn / (attn.sum(dim=(-2, -1), keepdim=True) + 1e-6)
+        pooled = torch.cat([(f * attn).sum(dim=(-2, -1)), f.mean(dim=(-2, -1))], dim=1)
+        raw = self.mlp(pooled).float()
+        center = torch.sigmoid(raw[:, :2])
+        coeffs = torch.cat([F.softplus(raw[:, 2:3]), raw[:, 3:]], dim=-1)
+        return center, coeffs
+
+
+class SpectralAuxSDGSAM2(nn.Module):
+    """Version B: SDGSAM2 with the contour spectrum as an auxiliary, never as the SAM prompt.
+
+    * SAM prompt = AutoPromptHead box, exactly as in SDGSAM2 (no mask prompt).
+    * ContourHead predicts the contour spectrum; its signed distance map conditions the boundary head
+      (not detached, so the segmentation loss also trains the contour head). The SDF input channel of the
+      boundary head is zero-initialised, so training starts from the SDGSAM2 function.
+    * dual_view=True: clean + FFT-style view, contour-spectrum consistency (clean view is the teacher).
+      dual_view=False: single FFT view, the same augmentation as SDGSAM2.
+    """
+
+    def __init__(
+        self,
+        sam2_model: nn.Module,
+        use_freq: bool = True,
+        use_boundary: bool = True,
+        dual_view: bool = True,
+        k: int = 16,
+        k_low: int = 4,
+        sdf_scale: float = 10.0,
+    ) -> None:
+        super().__init__()
+        if k_low > k:
+            raise ValueError("k_low must be <= k")
+        self.sam2 = sam2_model
+        self.use_freq = use_freq
+        self.dual_view = dual_view and use_freq
+        self.k = k
+        self.k_low = k_low
+        self.sdf_scale = sdf_scale
+
+        embed_dim = getattr(sam2_model.sam_mask_decoder, "transformer_dim", 256)
+        self.auto_prompt = AutoPromptHead(in_channels=embed_dim)
+        self.contour_head = ContourHead(in_channels=embed_dim, k=k)
+        self.boundary_head = None
+        if use_boundary:
+            self.boundary_head = BoundaryRefinementHead(high_res_channels=32, extra_channels=1)
+            with torch.no_grad():
+                self.boundary_head.net[0].weight[:, -1:].zero_()  # SDF channel starts unused
+
+    _encode = SpectralSDGSAM2._encode
+
+    def forward(self, images: torch.Tensor) -> Dict[str, torch.Tensor]:
+        b, _, h, w = images.shape
+        n_views = 1
+        if self.training and self.use_freq:
+            if self.dual_view:
+                images = torch.cat([images, fft_amplitude_mix(images, derange=True)], dim=0)
+                n_views = 2
+            else:
+                images = fft_amplitude_mix(images)  # identical to SDGSAM2
+        bb = images.shape[0]
+
+        image_embed, high_res_feats = self._encode(images)
+        coarse_logits, boxes_norm = self.auto_prompt(image_embed)
+        boxes_px = boxes_norm.clone()
+        boxes_px[:, [0, 2]] *= float(w)
+        boxes_px[:, [1, 3]] *= float(h)
+
+        logits_list = []
+        dense_pe = self.sam2.sam_prompt_encoder.get_dense_pe()
+        for i in range(bb):
+            sparse_emb, dense_emb = self.sam2.sam_prompt_encoder(
+                points=None, boxes=boxes_px[i : i + 1].unsqueeze(1).detach(), masks=None
+            )
+            low_res_masks, _, _, _ = self.sam2.sam_mask_decoder(
+                image_embeddings=image_embed[i : i + 1],
+                image_pe=dense_pe,
+                sparse_prompt_embeddings=sparse_emb,
+                dense_prompt_embeddings=dense_emb,
+                multimask_output=False,
+                repeat_image=False,
+                high_res_features=[f[i : i + 1] for f in high_res_feats],
+            )
+            logits_list.append(F.interpolate(low_res_masks, size=(h, w), mode="bilinear", align_corners=False))
+        logits = torch.cat(logits_list, dim=0)
+
+        center, coeffs = self.contour_head(image_embed, coarse_logits)
+        feat_hw = high_res_feats[0].shape[-1]
+        with torch.amp.autocast("cuda", enabled=False):
+            coeffs_low = truncate_coeffs(coeffs, self.k_low)
+            sdf_full = polar_signed_distance(center, coeffs, feat_hw)
+            sdf_low = polar_signed_distance(center, coeffs_low, feat_hw)
+
+        if self.boundary_head is not None:
+            edge_map = _image_edge_map(images)
+            logits = self.boundary_head(logits, high_res_feats[0], edge_map, extra=sdf_full * self.sdf_scale)
+
+        tau = 1.0 / feat_hw
+        return {
+            "logits": logits,
+            "coarse_logits": F.interpolate(coarse_logits, size=(h, w), mode="bilinear", align_corners=False),
+            "pred_boxes_norm": boxes_norm,
+            "center": center,
+            "coeffs_low": coeffs_low,
+            "coeffs_full": coeffs,
+            "shape_low_probs": torch.sigmoid(sdf_low / tau),
+            "shape_full_probs": torch.sigmoid(sdf_full / tau),
+            "n_views": torch.tensor(n_views),
+            "batch_size": torch.tensor(b),
+        }

@@ -29,7 +29,7 @@ from src.data.sdg_dataset import SDGTongueDataset
 from src.evaluation.metrics import compute_sample_metrics, summarize_metrics
 from src.losses.boundary_loss import BoundaryAwareLoss
 from src.models.sdg_sam2 import SDGSAM2
-from src.models.spectral_shape import SpectralSDGSAM2, spectral_losses
+from src.models.spectral_shape import SpectralAuxSDGSAM2, SpectralSDGSAM2, spectral_losses
 from src.utils.repro import seed_everything
 
 
@@ -107,7 +107,16 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
     img_size = 1024
 
     sam2_lora = build_sam2_lora(args.sam2_ckpt, args.sam2_cfg, args.lora_rank, device)
-    if args.spectral:
+    if args.spectral_aux:
+        model = SpectralAuxSDGSAM2(
+            sam2_lora,
+            use_freq=not args.no_freq,
+            use_boundary=not args.no_boundary,
+            dual_view=not args.no_spec_consistency,
+            k=args.spec_k,
+            k_low=args.spec_k_low,
+        ).to(device)
+    elif args.spectral:
         model = SpectralSDGSAM2(
             sam2_lora,
             use_freq=not args.no_freq,
@@ -166,7 +175,7 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
 
             with torch.amp.autocast("cuda", enabled=use_amp):
                 out = model(images)
-                if args.spectral:
+                if args.spectral or args.spectral_aux:
                     n_views = int(out["n_views"])
                     tgt_v = targets.repeat(n_views, 1, 1, 1)
                     box_v = gt_boxes_norm.repeat(n_views, 1)
@@ -184,12 +193,13 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
                             region_weight=args.region_weight,
                             box_weight=args.box_weight,
                             cons_weight=args.cons_weight,
+                            measure_at_gt_center=args.spectral_aux,
                         )
                     loss = loss + spec["total"]
                 else:
                     loss = seg_criterion(out["logits"], targets)
 
-                if not args.spectral and not args.no_auto_prompt:
+                if not (args.spectral or args.spectral_aux) and not args.no_auto_prompt:
                     box_loss = F.smooth_l1_loss(out["pred_boxes_norm"], gt_boxes_norm)
                     coarse_loss = F.binary_cross_entropy_with_logits(out["coarse_logits"], targets)
                     loss = loss + args.box_weight * box_loss + 0.5 * coarse_loss
@@ -204,7 +214,7 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
             pbar.set_postfix(loss=f"{loss.item():.4f}")
 
             log_sums["loss"] = log_sums.get("loss", 0.0) + loss.item()
-            if args.spectral:
+            if args.spectral or args.spectral_aux:
                 for key in ("coef", "region", "box", "cons", "center"):
                     log_sums[key] = log_sums.get(key, 0.0) + float(spec[key])
 
@@ -258,6 +268,8 @@ def main() -> None:
                     help="smoke test only: cap train/val/test images per split (never for reported results)")
     # Spectral Shape Prompting (off by default; the flags below only matter with --spectral)
     ap.add_argument("--spectral", action="store_true", help="use SpectralSDGSAM2 (contour-spectrum prompting)")
+    ap.add_argument("--spectral-aux", action="store_true",
+                    help="version B: SDGSAM2 prompts unchanged, contour spectrum only as an auxiliary (SDF + losses)")
     ap.add_argument("--no-spec-consistency", action="store_true", help="ablation: single FFT view, no invariance loss")
     ap.add_argument("--no-mask-prompt", action="store_true", help="ablation: box prompt only")
     ap.add_argument("--no-contour-refine", action="store_true", help="ablation: low-order contour only")
@@ -272,8 +284,12 @@ def main() -> None:
     ap.add_argument("--sam2-cfg", default="configs/sam2.1/sam2.1_hiera_s.yaml")
     ap.add_argument("--out-csv", default=None)
     args = ap.parse_args()
+    if args.spectral and args.spectral_aux:
+        ap.error("--spectral and --spectral-aux are mutually exclusive")
     if args.spectral and args.tag == "full":
         args.tag = "spectral"  # never overwrite the original full-model CSV by accident
+    if args.spectral_aux and args.tag == "full":
+        args.tag = "spectral_aux"
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     all_rows: List[Dict] = []
