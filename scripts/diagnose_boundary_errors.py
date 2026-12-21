@@ -150,7 +150,9 @@ def main() -> None:
     ap.add_argument("--ckpt-dir", required=True, help="Folder with diag_sdgsam2_biohit_seed0.pt (read only)")
     ap.add_argument("--out-dir", default="outputs/metrics/boundary_diag")
     ap.add_argument("--overlays", type=int, default=0, help="Save the N worst images per target dataset (private!)")
-    ap.add_argument("--max-images", type=int, default=None, help="smoke test only")
+    ap.add_argument("--overlay-stems", nargs="+", default=None,
+                    help="Only save private overlays for these image stems (skips the statistics)")
+    ap.add_argument("--max-images",type=int, default=None, help="smoke test only")
     ap.add_argument("--sam2-ckpt", default="checkpoints/sam2.1_hiera_small.pt")
     ap.add_argument("--sam2-cfg", default="configs/sam2.1/sam2.1_hiera_s.yaml")
     args = ap.parse_args()
@@ -159,6 +161,25 @@ def main() -> None:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     model = load_model("sdgsam2", Path(args.ckpt_dir) / "diag_sdgsam2_biohit_seed0.pt", args, device)
+
+    if args.overlay_stems:
+        # quick mode: only private overlays for the named images, no statistics
+        ov = out_dir / "overlays_private"
+        ov.mkdir(exist_ok=True)
+        wanted = set(args.overlay_stems)
+        for dataset in args.datasets:
+            ds = SDGTongueDataset(args.data_root, dataset, "test", 1024, letterbox=True, augment=False)
+            for i, (img_path, _) in enumerate(ds.samples):
+                if img_path.stem not in wanted:
+                    continue
+                item = ds[i]
+                gt = item["mask"][0].numpy() > 0.5
+                pred = keep_largest_cc(predict_prob(model, item["image"][None].to(device)) > 0.5)
+                img = item["image"].permute(1, 2, 0).numpy()
+                save_overlay(img, gt, pred, ov / f"{dataset}_{item['stem']}_dice{dice(pred, gt):.2f}.png")
+                print("saved", dataset, item["stem"])
+        print(f"\nOverlays (PRIVATE, do not commit/upload): {ov}")
+        return
 
     rows: List[Dict] = []
     polar_dr: Dict[str, np.ndarray] = {}
