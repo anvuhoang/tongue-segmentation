@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.data.sdg_dataset import SDGTongueDataset
 from src.evaluation.metrics import compute_sample_metrics, summarize_metrics
 from src.losses.boundary_loss import BoundaryAwareLoss
-from src.models.sdg_sam2 import SDGSAM2
+from src.models.sdg_sam2 import SDGSAM2, spatial_illumination_aug
 from src.models.spectral_consensus import ConsensusSDGSAM2, consensus_losses
 from src.models.spectral_shape import SpectralAuxSDGSAM2, SpectralSDGSAM2, spectral_losses
 from src.utils.repro import seed_everything
@@ -190,6 +190,9 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
             images = batch["image"].to(device)
             targets = batch["mask"].to(device)
             gt_boxes_norm = batch["bbox"].to(device) / float(img_size)
+            if args.illum_aug:
+                # local style: smooth random shading, mask unchanged (FFT amplitude mix still runs inside the model)
+                images = spatial_illumination_aug(images, p=args.illum_p, max_dark=args.illum_max_dark)
 
             with torch.amp.autocast("cuda", enabled=use_amp):
                 out = model(images)
@@ -331,6 +334,10 @@ def main() -> None:
     ap.add_argument("--coef-weight", type=float, default=5.0)
     ap.add_argument("--region-weight", type=float, default=1.0)
     ap.add_argument("--cons-weight", type=float, default=1.0)
+    ap.add_argument("--illum-aug", action="store_true",
+                    help="spatial illumination augmentation (smooth random shading, labels unchanged) in training")
+    ap.add_argument("--illum-p", type=float, default=0.8, help="chance to shade each training image")
+    ap.add_argument("--illum-max-dark", type=float, default=1.6, help="max log-darkening of the shadow (1.6 = x0.2)")
     ap.add_argument("--tag", default="full")
     ap.add_argument("--sam2-ckpt", default="checkpoints/sam2.1_hiera_small.pt")
     ap.add_argument("--sam2-cfg", default="configs/sam2.1/sam2.1_hiera_s.yaml")
@@ -340,6 +347,8 @@ def main() -> None:
         ap.error("--spectral, --spectral-aux and --spectral-consensus are mutually exclusive")
     if args.spectral and args.tag == "full":
         args.tag = "spectral"  # never overwrite the original full-model CSV by accident
+    if args.illum_aug and args.tag == "full":
+        args.tag = "illum"
     if args.spectral_aux and args.tag == "full":
         args.tag = "spectral_aux"
     if args.spectral_consensus and args.tag == "full":

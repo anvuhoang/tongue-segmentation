@@ -55,6 +55,48 @@ def fft_amplitude_mix(
     return img_out.clamp(0.0, 1.0).to(images.dtype)
 
 
+def spatial_illumination_aug(
+    images: torch.Tensor,
+    p: float = 0.8,
+    max_dark: float = 1.6,
+    noise_std: float = 0.35,
+    gamma_range: float = 0.4,
+) -> torch.Tensor:
+    """Local (spatially varying) style perturbation: multiply each image by a smooth random illumination field.
+
+    FFT amplitude mixing changes the *global* style of an image; real shadows (e.g. the tongue root under the upper
+    lip) change the style of one *region* only. Here a smooth multiplicative field is drawn per image:
+        gain(x) = exp(-s * ramp(x) + n(x)),
+    ramp = a soft directional shadow (random direction, offset and width), n = upsampled low-res noise, both are
+    low-frequency, so in the log domain this is a low-frequency additive perturbation. A random gamma is applied
+    on top. Labels are untouched: shading must not change the shape. images: [B, 3, H, W] in [0, 1].
+    """
+    b, _, h, w = images.shape
+    dev = images.device
+    x = images.float()
+
+    ys = torch.linspace(-1.0, 1.0, h, device=dev).view(1, h, 1)
+    xs = torch.linspace(-1.0, 1.0, w, device=dev).view(1, 1, w)
+    theta = torch.rand(b, 1, 1, device=dev) * 2.0 * torch.pi
+    proj = torch.cos(theta) * xs + torch.sin(theta) * ys  # [B, H, W] in about [-1.4, 1.4]
+    offset = (torch.rand(b, 1, 1, device=dev) - 0.5)  # where the shadow starts
+    width = 0.3 + 0.7 * torch.rand(b, 1, 1, device=dev)  # how fast it darkens
+    ramp = ((proj - offset) / width).clamp(0.0, 1.0)
+    strength = torch.rand(b, 1, 1, device=dev) * max_dark
+
+    grid = int(torch.randint(3, 7, (1,)).item())
+    noise = torch.randn(b, 1, grid, grid, device=dev) * (torch.rand(b, 1, 1, 1, device=dev) * noise_std)
+    noise = F.interpolate(noise, size=(h, w), mode="bicubic", align_corners=False)[:, 0]
+
+    gain = torch.exp(-strength * ramp + noise).clamp(0.15, 1.5)  # [B, H, W]
+    out = x * gain[:, None]
+    gamma = torch.exp((torch.rand(b, 1, 1, 1, device=dev) * 2.0 - 1.0) * gamma_range)
+    out = out.clamp(0.0, 1.0).pow(gamma)
+
+    apply = (torch.rand(b, 1, 1, 1, device=dev) < p).float()
+    return (apply * out + (1.0 - apply) * x).to(images.dtype)
+
+
 def _image_edge_map(images: torch.Tensor) -> torch.Tensor:
     """Compute normalized Sobel edge magnitude from RGB images [B, 3, H, W] -> [B, 1, H, W]."""
     gray = images.mean(dim=1, keepdim=True)
