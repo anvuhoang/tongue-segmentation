@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+  @page{size:1500px 790px;margin:0}
+  html,body{margin:0;background:#fff}
+  svg{display:block;font-family:"Segoe UI",Arial,sans-serif}
+  .t{font-size:15px;fill:#222}
+  .tb{font-size:16px;font-weight:700;fill:#222}
+  .ts{font-size:13px;fill:#333}
+  .m{font-family:"Cambria Math","Times New Roman",serif;font-style:italic}
+  .red{fill:#C0392B}
+  .grey{fill:#777}
+  .panel{font-size:19px;font-weight:700;fill:#222}
+</style></head>
+<body>
+<svg width="1500" height="790" viewBox="0 0 1500 790" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+    <path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker>
+  <marker id="arR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+    <path d="M0,0 L10,5 L0,10 z" fill="#C0392B"/></marker>
+  <marker id="arG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+    <path d="M0,0 L10,5 L0,10 z" fill="#2E7D32"/></marker>
+
+  <!-- tongue shape (in a 80x80 box) -->
+  <path id="tg" d="M12,16 C18,8 62,8 68,16 C74,34 72,62 56,70 C46,75 34,75 24,70 C8,62 6,34 12,16 z"/>
+  <clipPath id="tgClip"><use href="#tg"/></clipPath>
+  <linearGradient id="shadeTop" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#000" stop-opacity="0.85"/>
+    <stop offset="0.45" stop-color="#000" stop-opacity="0.35"/>
+    <stop offset="0.75" stop-color="#000" stop-opacity="0"/>
+  </linearGradient>
+  <linearGradient id="field" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#111"/>
+    <stop offset="0.5" stop-color="#9a9a9a"/>
+    <stop offset="1" stop-color="#e6e6e6"/>
+  </linearGradient>
+  <radialGradient id="blob" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#fff" stop-opacity="0.55"/>
+    <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="blobD" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#000" stop-opacity="0.35"/>
+    <stop offset="1" stop-color="#000" stop-opacity="0"/>
+  </radialGradient>
+
+  <!-- thumbnails -->
+  <g id="thumbX">
+    <rect width="80" height="80" rx="6" fill="#F4ECE8" stroke="#ccc"/>
+    <use href="#tg" fill="#E48A93" stroke="#B5444F" stroke-width="1.5"/>
+    <path d="M40,20 L40,58" stroke="#B5444F" stroke-width="1.2" fill="none"/>
+  </g>
+  <g id="thumbShade">
+    <rect width="80" height="80" rx="6" fill="#F4ECE8" stroke="#ccc"/>
+    <use href="#tg" fill="#E48A93" stroke="#B5444F" stroke-width="1.5"/>
+    <path d="M40,20 L40,58" stroke="#B5444F" stroke-width="1.2" fill="none"/>
+    <rect x="0" y="0" width="80" height="80" fill="url(#shadeTop)" clip-path="url(#tgClip)"/>
+  </g>
+  <g id="thumbMix">
+    <rect width="80" height="80" rx="6" fill="#F4ECE8" stroke="#ccc"/>
+    <use href="#tg" fill="#C9A24A" stroke="#8E6B1E" stroke-width="1.5"/>
+    <path d="M40,20 L40,58" stroke="#8E6B1E" stroke-width="1.2" fill="none"/>
+    <rect x="0" y="0" width="80" height="80" fill="url(#shadeTop)" clip-path="url(#tgClip)"/>
+  </g>
+  <g id="thumbField">
+    <rect width="80" height="80" rx="6" fill="url(#field)" stroke="#ccc"/>
+    <ellipse cx="22" cy="58" rx="20" ry="14" fill="url(#blob)"/>
+    <ellipse cx="60" cy="40" rx="16" ry="12" fill="url(#blobD)"/>
+  </g>
+  <g id="thumbMask">
+    <rect width="80" height="80" rx="4" fill="#111"/>
+    <use href="#tg" fill="#fff"/>
+  </g>
+  <g id="thumbLabel">
+    <rect width="80" height="80" rx="6" fill="#fff" stroke="#ccc"/>
+    <use href="#tg" fill="#43A047"/>
+  </g>
+  <g id="fstack">
+    <rect x="16" y="0" width="64" height="64" fill="#E3ECF7" stroke="#4C72B0"/>
+    <rect x="8" y="8" width="64" height="64" fill="#E3ECF7" stroke="#4C72B0"/>
+    <rect x="0" y="16" width="64" height="64" fill="#E3ECF7" stroke="#4C72B0"/>
+  </g>
+</defs>
+
+<!-- ======================= (a) ======================= -->
+<text x="18" y="34" class="panel">(a) SDGSAM2 + spatial illumination augmentation (Illum-SDG)</text>
+
+<!-- input -->
+<use href="#thumbX" x="22" y="150"/>
+<text x="62" y="258" class="t m" text-anchor="middle" font-size="19">x</text>
+
+<!-- NEW: spatial illumination aug -->
+<rect x="128" y="62" width="250" height="262" rx="10" fill="#FDEBDD" stroke="#E8833A" stroke-width="2.2" stroke-dasharray="7 4"/>
+<text x="253" y="88" class="tb" text-anchor="middle">Spatial illumination aug.</text>
+<text x="253" y="106" class="ts" text-anchor="middle" fill="#B5651D">new · local style</text>
+<use href="#thumbField" x="146" y="120"/>
+<text x="243" y="166" class="t" font-size="24" text-anchor="middle">⊙</text>
+<use href="#thumbX" x="262" y="120"/>
+<text x="186" y="216" class="ts m" text-anchor="middle">g(u)</text>
+<text x="302" y="216" class="ts m" text-anchor="middle">x</text>
+<text x="253" y="244" class="ts m" text-anchor="middle">g(u) = exp(−s·r<tspan font-size="10" dy="3">θ</tspan><tspan dy="-3">(u) + n(u))</tspan></text>
+<text x="253" y="266" class="ts m" text-anchor="middle">x<tspan font-size="10" dy="3">l</tspan><tspan dy="-3"> = (x ⊙ g)</tspan><tspan font-size="10" dy="-7">γ</tspan></text>
+<text x="253" y="290" class="ts" text-anchor="middle">soft shadow, random direction θ,</text>
+<text x="253" y="306" class="ts" text-anchor="middle">strength s, low-freq. noise n</text>
+<text x="253" y="340" class="ts grey" text-anchor="middle" font-style="italic">training only</text>
+<line x1="104" y1="190" x2="126" y2="190" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+
+<!-- existing: Fourier style mix -->
+<rect x="398" y="62" width="210" height="262" rx="10" fill="#F7F7F7" stroke="#888" stroke-width="1.8" stroke-dasharray="7 4"/>
+<text x="503" y="88" class="tb" text-anchor="middle">Fourier style mix</text>
+<text x="503" y="106" class="ts" text-anchor="middle" fill="#4C72B0">SDGSAM2 · global style</text>
+<rect x="453" y="120" width="100" height="80" fill="#2B2B3D"/>
+<ellipse cx="503" cy="160" rx="44" ry="30" fill="#6E6136" opacity="0.8"/>
+<ellipse cx="503" cy="160" rx="28" ry="19" fill="#A89040"/>
+<ellipse cx="503" cy="160" rx="15" ry="10" fill="#F0D060"/>
+<rect x="485" y="148" width="36" height="24" fill="none" stroke="#E53935" stroke-width="2"/>
+<text x="503" y="228" class="ts" text-anchor="middle">swap low-freq. amplitude</text>
+<text x="503" y="250" class="ts m" text-anchor="middle">A<tspan font-size="10" dy="3">low</tspan><tspan dy="-3"> ← (1−λ)A</tspan><tspan font-size="10" dy="3">low</tspan><tspan dy="-3"> + λA′</tspan><tspan font-size="10" dy="3">low</tspan></text>
+<text x="503" y="274" class="ts" text-anchor="middle">phase (shape) kept</text>
+<text x="503" y="340" class="ts grey" text-anchor="middle" font-style="italic">training only</text>
+<line x1="378" y1="190" x2="396" y2="190" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+
+<!-- augmented view -->
+<line x1="608" y1="190" x2="628" y2="190" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<use href="#thumbMix" x="630" y="150"/>
+<text x="670" y="256" class="t m" text-anchor="middle" font-size="18">x̃</text>
+<text x="670" y="276" class="ts" text-anchor="middle">(shaded +</text><text x="670" y="292" class="ts" text-anchor="middle">style-shifted)</text>
+<line x1="712" y1="190" x2="734" y2="190" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+
+<!-- encoder trapezoid -->
+<polygon points="736,72 886,112 886,268 736,308" fill="#DCE7F5" stroke="#4C72B0" stroke-width="2"/>
+<text x="811" y="168" class="tb" text-anchor="middle">SAM2 Image</text>
+<text x="811" y="188" class="tb" text-anchor="middle">Encoder</text>
+<text x="811" y="210" class="t" text-anchor="middle">Hiera-S</text>
+<text x="811" y="236" class="t" text-anchor="middle"><tspan fill="#2F7FD8">❄</tspan> + LoRA 🔥</text>
+
+<!-- feature maps -->
+<line x1="886" y1="140" x2="910" y2="132" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<use href="#fstack" x="912" y="88" transform="translate(0,0) scale(1)"/>
+<text x="952" y="190" class="t m" text-anchor="middle" font-size="18">F</text>
+<text x="952" y="208" class="ts" text-anchor="middle">64×64</text>
+<line x1="886" y1="246" x2="910" y2="262" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<use href="#fstack" x="912" y="232"/>
+<text x="952" y="334" class="t m" text-anchor="middle" font-size="18">F<tspan font-size="11" dy="4">hr</tspan></text>
+<text x="952" y="352" class="ts" text-anchor="middle">256×256</text>
+
+<!-- unchanged SDGSAM2 path -->
+<rect x="1004" y="58" width="470" height="300" rx="10" fill="none" stroke="#4C72B0" stroke-width="1.2" stroke-dasharray="3 4"/>
+<text x="1014" y="350" class="ts" fill="#4C72B0" font-style="italic">unchanged SDGSAM2 path</text>
+
+<!-- auto prompt head -->
+<line x1="994" y1="132" x2="1018" y2="132" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="1020" y="92" width="130" height="80" rx="8" fill="#E3ECF7" stroke="#4C72B0" stroke-width="2"/>
+<text x="1085" y="124" class="tb" text-anchor="middle">Auto-Prompt</text>
+<text x="1085" y="144" class="tb" text-anchor="middle">Head</text>
+<text x="1085" y="164" class="t" text-anchor="middle">🔥</text>
+<text x="1085" y="84" class="ts red m" text-anchor="middle">ℒ<tspan font-size="10" dy="3">box</tspan><tspan dy="-3"> + ℒ</tspan><tspan font-size="10" dy="3">coarse</tspan></text>
+
+<!-- box prompt -->
+<line x1="1150" y1="132" x2="1172" y2="132" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="1174" y="92" width="92" height="80" rx="8" fill="#E5F3E0" stroke="#43A047" stroke-width="2"/>
+<rect x="1196" y="106" width="48" height="50" fill="none" stroke="#2E7D32" stroke-width="2"/>
+<ellipse cx="1220" cy="131" rx="20" ry="23" fill="none" stroke="#888" stroke-dasharray="3 3"/>
+<text x="1220" y="190" class="ts m" text-anchor="middle">box b + coarse prior</text>
+
+<!-- prompt encoder + mask decoder -->
+<line x1="1266" y1="132" x2="1288" y2="132" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="1290" y="78" width="150" height="120" rx="8" fill="#DCE7F5" stroke="#4C72B0" stroke-width="2"/>
+<text x="1365" y="106" class="tb" text-anchor="middle">SAM2 Prompt</text>
+<text x="1365" y="126" class="tb" text-anchor="middle">Encoder <tspan fill="#2F7FD8">❄</tspan></text>
+<text x="1365" y="160" class="tb" text-anchor="middle">Mask Decoder</text>
+<text x="1365" y="184" class="t" text-anchor="middle">🔥</text>
+<!-- image embedding into decoder -->
+<path d="M968,88 L968,30 L1405,30 L1405,76" fill="none" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<text x="1190" y="24" class="ts" text-anchor="middle" font-style="italic">image embedding F</text>
+
+<!-- p_SAM -->
+<line x1="1365" y1="198" x2="1365" y2="216" stroke="#333" stroke-width="2"/>
+<use href="#thumbMask" x="1325" y="218" transform="translate(0,0)"/>
+<text x="1430" y="262" class="t m">p<tspan font-size="11" dy="4">SAM</tspan></text>
+
+<!-- boundary head -->
+<line x1="1365" y1="298" x2="1365" y2="386" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="1272" y="388" width="186" height="92" rx="8" fill="#E3ECF7" stroke="#4C72B0" stroke-width="2"/>
+<text x="1365" y="414" class="tb" text-anchor="middle">Boundary Head</text>
+<text x="1365" y="436" class="ts" text-anchor="middle">p<tspan font-size="9" dy="3">SAM</tspan><tspan dy="-3">, F</tspan><tspan font-size="9" dy="3">hr</tspan><tspan dy="-3">, Sobel edge</tspan></text>
+<text x="1365" y="468" class="t" text-anchor="middle">🔥</text>
+<!-- high-res path -->
+<path d="M952,358 L952,434 L1270,434" fill="none" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<text x="1110" y="426" class="ts" text-anchor="middle" font-style="italic">high-res features F<tspan font-size="9" dy="3">hr</tspan></text>
+
+<!-- output -->
+<line x1="1365" y1="480" x2="1365" y2="500" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<use href="#thumbMask" x="1325" y="502"/>
+<text x="1420" y="540" class="t m" font-size="18">ŷ</text>
+<text x="1420" y="562" class="ts grey">(+ LCC</text><text x="1420" y="578" class="ts grey">at test)</text>
+
+<!-- label y unchanged -->
+<use href="#thumbLabel" x="22" y="400"/>
+<text x="62" y="502" class="t m" text-anchor="middle">y <tspan font-style="normal" font-size="13">(label, unchanged)</tspan></text>
+<path d="M104,440 L1200,440 L1200,560 L1318,560" fill="none" stroke="#2E7D32" stroke-width="2" stroke-dasharray="7 4" marker-end="url(#arG)"/>
+<text x="620" y="466" class="ts" text-anchor="middle" fill="#2E7D32" font-style="italic">the same y for every shaded / style-mixed view of x  ⇒  shading and colour must not move the boundary</text>
+<text x="1250" y="586" class="ts red m" text-anchor="middle">ℒ<tspan font-size="10" dy="3">seg</tspan><tspan dy="-3">(ŷ, y) + ℒ</tspan><tspan font-size="10" dy="3">box</tspan><tspan dy="-3"> + ℒ</tspan><tspan font-size="10" dy="3">coarse</tspan></text>
+
+<!-- divider -->
+<line x1="18" y1="604" x2="1482" y2="604" stroke="#ccc" stroke-width="1.2"/>
+
+<!-- ======================= (b) ======================= -->
+<text x="18" y="636" class="panel">(b) Two kinds of style: global (image spectrum) vs. local (shading of one region)</text>
+
+<use href="#thumbX" x="40" y="660"/>
+<text x="80" y="760" class="ts" text-anchor="middle">source x</text>
+<line x1="126" y1="700" x2="160" y2="700" stroke="#333" stroke-width="1.6" marker-end="url(#ar)"/>
+<use href="#thumbMix" x="168" y="660" opacity="0"/>
+<g transform="translate(168,660)">
+  <rect width="80" height="80" rx="6" fill="#F4ECE8" stroke="#ccc"/>
+  <use href="#tg" fill="#C9A24A" stroke="#8E6B1E" stroke-width="1.5"/>
+  <path d="M40,20 L40,58" stroke="#8E6B1E" stroke-width="1.2" fill="none"/>
+</g>
+<text x="208" y="760" class="ts" text-anchor="middle">global: whole image</text>
+<text x="208" y="776" class="ts" text-anchor="middle">changes colour</text>
+<use href="#thumbShade" x="290" y="660"/>
+<text x="330" y="760" class="ts" text-anchor="middle">local: only the root</text>
+<text x="330" y="776" class="ts" text-anchor="middle">is in shadow</text>
+
+<text x="420" y="680" class="ts"><tspan font-weight="700">Fourier style mix</tspan> covers the global part: low-freq. amplitude ≈ colour, white balance, device.</text>
+<text x="420" y="704" class="ts"><tspan font-weight="700" fill="#B5651D">Spatial illumination aug.</tspan> covers the local part: a smooth field g(u) darkens one side,</text>
+<text x="420" y="726" class="ts">e.g. the tongue root under the upper lip, which the source-only model wrongly calls background.</text>
+<text x="420" y="750" class="ts">In the log domain, log x̃ = log x + log g with log g low-frequency → a <tspan font-style="italic">local</tspan> low-frequency style shift.</text>
+
+<!-- legend -->
+<text x="1130" y="680" class="t"><tspan fill="#2F7FD8">❄</tspan> frozen</text>
+<text x="1300" y="680" class="t">🔥 trainable</text>
+<rect x="1130" y="696" width="26" height="18" rx="4" fill="#DCE7F5" stroke="#4C72B0"/><text x="1164" y="710" class="t">SAM2 / SDGSAM2</text>
+<rect x="1300" y="696" width="26" height="18" rx="4" fill="#FDEBDD" stroke="#E8833A" stroke-dasharray="4 2"/><text x="1334" y="710" class="t">new (train only)</text>
+<line x1="1130" y1="738" x2="1160" y2="738" stroke="#C0392B" stroke-width="2"/><text x="1168" y="743" class="t">loss (train only)</text>
+<line x1="1300" y1="738" x2="1330" y2="738" stroke="#2E7D32" stroke-width="2" stroke-dasharray="6 3"/><text x="1338" y="743" class="t">label path</text>
+</svg>
+</body></html>
