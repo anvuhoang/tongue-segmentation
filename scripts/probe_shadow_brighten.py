@@ -79,7 +79,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--datasets", nargs="+", default=["sm", "biohit", "expert"])
     ap.add_argument("--data-root", default="/content/data")
-    ap.add_argument("--ckpt-dir", required=True, help="Folder with diag_sdgsam2_biohit_seed0.pt (read only)")
+    ap.add_argument("--ckpt-dir", default=None, help="Folder with diag_sdgsam2_biohit_seed0.pt (read only)")
+    ap.add_argument("--ckpt-file", default=None, help="Explicit checkpoint, e.g. .../ckpt_base/base_rerun_biohit_seed1.pt (overrides --ckpt-dir)")
     ap.add_argument("--out-dir", default="outputs/metrics/shadow_probe")
     ap.add_argument("--variants", nargs="+", default=VARIANTS)
     ap.add_argument("--expert-max", type=int, default=300, help="Expert is big; first N images are enough here")
@@ -91,7 +92,13 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    model = load_model("sdgsam2", Path(args.ckpt_dir) / "diag_sdgsam2_biohit_seed0.pt", args, device)
+    if args.ckpt_file:
+        ckpt_path = Path(args.ckpt_file)
+    elif args.ckpt_dir:
+        ckpt_path = Path(args.ckpt_dir) / "diag_sdgsam2_biohit_seed0.pt"
+    else:
+        ap.error("give --ckpt-file or --ckpt-dir")
+    model = load_model("sdgsam2", ckpt_path, args, device)
 
     rows: List[Dict] = []
     for dataset in args.datasets:
