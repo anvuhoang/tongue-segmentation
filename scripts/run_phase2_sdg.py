@@ -175,6 +175,11 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=2, pin_memory=True)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=2, pin_memory=True)
 
+    if args.init_ckpt:
+        # cheap pilot: continue from an already trained checkpoint instead of training from scratch
+        state = torch.load(args.init_ckpt, map_location=device)
+        model.load_state_dict(state, strict=True)
+        print(f"[init] loaded {args.init_ckpt}")
     params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(params, lr=args.lr, weight_decay=1e-4)
     use_amp = device.type == "cuda"
@@ -375,6 +380,8 @@ def main() -> None:
                     help="two-spectra hard-view mining: train on the perturbed view (dark / bright / shadow) with the largest "
                          "contour-spectrum disagreement (mined) or on a random one from the same pool (random control); "
                          "uses the --spec-cons consistency loss as well")
+    ap.add_argument("--init-ckpt", default=None,
+                    help="start from this state_dict (e.g. the base seed-0 checkpoint) -> short fine-tuning pilots")
     ap.add_argument("--mine-k", type=int, default=4, help="candidate views per image for --spec-mine")
     ap.add_argument("--spec-cons-weight", type=float, default=1.0)
     ap.add_argument("--spec-cons-warmup", type=int, default=2, help="epochs before the consistency is switched on")
