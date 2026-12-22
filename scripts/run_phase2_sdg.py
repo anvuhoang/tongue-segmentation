@@ -29,6 +29,7 @@ from src.data.sdg_dataset import SDGTongueDataset
 from src.evaluation.metrics import compute_sample_metrics, summarize_metrics
 from src.losses.boundary_loss import BoundaryAwareLoss
 from src.models.sdg_sam2 import SDGSAM2, spatial_illumination_aug
+from src.models.spectral_mining import mine_views
 from src.models.spectral_consensus import ConsensusSDGSAM2, consensus_losses
 from src.models.spectral_consistency import hierarchical_spectral_consistency
 from src.models.spectral_shape import SpectralAuxSDGSAM2, SpectralSDGSAM2, spectral_losses
@@ -195,12 +196,18 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
             if args.illum_aug:
                 # local style: smooth random shading, mask unchanged (FFT amplitude mix still runs inside the model)
                 images = spatial_illumination_aug(images, p=args.illum_p, max_dark=args.illum_max_dark)
-            spec_on = args.spec_cons and epoch > args.spec_cons_warmup
+            spec_on = (args.spec_cons or args.spec_mine != "none") and epoch > args.spec_cons_warmup
             if spec_on:
                 # teacher view: same model, clean image, no FFT mix (eval mode), no gradient
                 model.eval()
                 with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp):
                     out_ref = model(images_clean)
+                    if args.spec_mine != "none":
+                        # the student sees the hardest (or a random, for the control) of k perturbed views; the label is
+                        # unchanged because darkening / brightening / shadows move no geometry
+                        images, mine_stats = mine_views(model, images_clean, out_ref, mode=args.spec_mine,
+                                                        k=args.mine_k, k_low=args.spec_k_low, k_high=args.spec_k,
+                                                        n_angles=args.spec_angles)
                 model.train()
 
             with torch.amp.autocast("cuda", enabled=use_amp):
@@ -265,6 +272,9 @@ def train_and_eval_seed(args, seed: int, device: torch.device) -> List[Dict]:
             pbar.set_postfix(loss=f"{loss.item():.4f}")
 
             log_sums["loss"] = log_sums.get("loss", 0.0) + loss.item()
+            if spec_on and args.spec_mine != "none":
+                for key, val in mine_stats.items():
+                    log_sums[key] = log_sums.get(key, 0.0) + val
             if spec_on:
                 for key in ("box", "low", "high"):
                     log_sums["sc_" + key] = log_sums.get("sc_" + key, 0.0) + float(sc[key].detach())
@@ -361,6 +371,11 @@ def main() -> None:
                     help="two-spectra: contour-spectrum consistency between clean and perturbed views (train only)")
     ap.add_argument("--spec-cons-levels", nargs="+", default=["box", "low", "high"], choices=["box", "low", "high"],
                     help="box = AutoPromptHead box, low = coarse mask orders<=spec-k-low, high = final mask orders<=spec-k")
+    ap.add_argument("--spec-mine", choices=["none", "mined", "random"], default="none",
+                    help="two-spectra hard-view mining: train on the perturbed view (dark / bright / shadow) with the largest "
+                         "contour-spectrum disagreement (mined) or on a random one from the same pool (random control); "
+                         "uses the --spec-cons consistency loss as well")
+    ap.add_argument("--mine-k", type=int, default=4, help="candidate views per image for --spec-mine")
     ap.add_argument("--spec-cons-weight", type=float, default=1.0)
     ap.add_argument("--spec-cons-warmup", type=int, default=2, help="epochs before the consistency is switched on")
     ap.add_argument("--tag", default="full")
@@ -372,10 +387,14 @@ def main() -> None:
         ap.error("--spectral, --spectral-aux and --spectral-consensus are mutually exclusive")
     if args.spectral and args.tag == "full":
         args.tag = "spectral"  # never overwrite the original full-model CSV by accident
-    if args.spec_cons and (args.spectral or args.spectral_aux or args.spectral_consensus):
-        ap.error("--spec-cons works on the base SDGSAM2 model only")
-    if args.spec_cons and args.no_auto_prompt and set(args.spec_cons_levels) & {"box", "low"}:
+    if (args.spec_cons or args.spec_mine != "none") and (args.spectral or args.spectral_aux or args.spectral_consensus):
+        ap.error("--spec-cons / --spec-mine work on the base SDGSAM2 model only")
+    if args.spec_mine != "none" and args.illum_aug:
+        ap.error("--spec-mine replaces --illum-aug (do not combine them)")
+    if (args.spec_cons or args.spec_mine != "none") and args.no_auto_prompt and set(args.spec_cons_levels) & {"box", "low"}:
         ap.error("--spec-cons levels box/low need the AutoPromptHead")
+    if args.tag == "full" and args.spec_mine != "none":
+        args.tag = f"mine_{args.spec_mine}"
     if args.tag == "full" and (args.illum_aug or args.spec_cons):
         lv = "".join(l[0] for l in args.spec_cons_levels)  # e.g. 'blh'
         args.tag = ("illum" if args.illum_aug else "fft") + (f"_spec{lv}" if args.spec_cons else "")
