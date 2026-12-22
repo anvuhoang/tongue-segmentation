@@ -165,7 +165,7 @@ def evaluate(name: str, model, data_root: str, dataset: str, device) -> pd.DataF
     ds_feat = SDGTongueDataset(data_root, dataset, "test", FEATURE_SIZE, letterbox=True, augment=False)
 
     rows: List[Dict] = []
-    for i in tqdm(range(len(ds)), desc=f"[{name}|{dataset}]", leave=False):
+    for i in tqdm(range(len(ds)), desc=f"[{name}|{dataset}] {len(ds)} imgs", leave=True, mininterval=2.0):
         item = ds[i]
         img_path = ds.samples[i][0]
         pred = predict(name, model, item["image"].unsqueeze(0).to(device), device)
@@ -263,10 +263,13 @@ def main() -> None:
     print(f"Device: {device} | out: {out_dir}")
 
     frames = []
-    for name in args.models:
+    for mi, name in enumerate(args.models, 1):
+        print(f"[{mi}/{len(args.models)}] loading {name} ...", flush=True)
         model = load_model(name, Path(args.ckpt_dir) / f"diag_{name}_biohit_seed0.pt", args, device)
-        for dataset in ("sm", "biohit"):
+        for di, dataset in enumerate(("sm", "biohit"), 1):
+            print(f"  dataset {di}/2: {dataset}", flush=True)
             frames.append(evaluate(name, model, args.data_root, dataset, device))
+            print(f"  done {name}|{dataset}: mean Dice={frames[-1].dice.mean():.4f}", flush=True)
         del model
         if device.type == "cuda":
             torch.cuda.empty_cache()
