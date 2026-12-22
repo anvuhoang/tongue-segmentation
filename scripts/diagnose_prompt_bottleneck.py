@@ -127,7 +127,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--datasets", nargs="+", default=["sm", "biohit", "expert"])
     ap.add_argument("--data-root", default="/content/data")
-    ap.add_argument("--ckpt-dir", required=True)
+    ap.add_argument("--ckpt-dir", default=None)
+    ap.add_argument("--ckpt-file", default=None, help="explicit checkpoint (overrides --ckpt-dir), e.g. .../ckpt_base/base_rerun_biohit_seed1.pt")
     ap.add_argument("--out-dir", default="outputs/metrics/prompt_diag")
     ap.add_argument("--variants", nargs="+", default=VARIANTS, choices=VARIANTS)
     ap.add_argument("--expert-max", type=int, default=300)
@@ -139,7 +140,13 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    model = load_model("sdgsam2", Path(args.ckpt_dir) / "diag_sdgsam2_biohit_seed0.pt", args, device)
+    if args.ckpt_file:
+        ckpt_path = Path(args.ckpt_file)
+    elif args.ckpt_dir:
+        ckpt_path = Path(args.ckpt_dir) / "diag_sdgsam2_biohit_seed0.pt"
+    else:
+        ap.error("give --ckpt-file or --ckpt-dir")
+    model = load_model("sdgsam2", ckpt_path, args, device)
     wrap = BoxOverride(model.auto_prompt)
     model.auto_prompt = wrap
     variants = list(args.variants)
